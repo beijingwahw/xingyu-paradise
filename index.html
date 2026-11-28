@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="星语乐园 —— 面向听障（聋哑）儿童的智能康健训练软件：声音可视化、发音跟读、听觉辨音、手语学习、词语认知与康复打卡，全部数据保存在本机。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#FFE8C9">
+  <title>星语乐园 · 聋哑儿童智能康健系统</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar"></header>
+    <main id="view" class="view"></main>
+    <nav id="tabbar"></nav>
+  </div>
+  <div id="overlay-root"></div>
+  <noscript>
+    <div style="padding:40px;text-align:center;font-size:20px;">
+      星语乐园需要启用 JavaScript 才能运行，请在浏览器设置中允许 JavaScript。
+    </div>
+  </noscript>
+  <!-- 全部为经典脚本，file:// 与本地服务器均可直接运行 -->
+  <script src="js/store.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/views/home.js"></script>
+  <script src="js/views/voice.js"></script>
+  <script src="js/views/speak.js"></script>
+  <script src="js/views/listen.js"></script>
+  <script src="js/views/sign.js"></script>
+  <script src="js/views/words.js"></script>
+  <script src="js/views/health.js"></script>
+  <script src="js/views/aac.js"></script>
+  <script src="js/views/diag.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
