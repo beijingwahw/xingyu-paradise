@@ -72,8 +72,9 @@ Views.voice = (() => {
       btn.disabled = true; btn.textContent = '正在打开…';
       try {
         await Snd.startMic();
-        renderStage(root);
+        if (btn.isConnected) renderStage(root);
       } catch (e) {
+        if (!btn.isConnected) return;
         root.innerHTML = `
           <div class="panel center-panel">
             <div class="big-emoji">🙈</div>

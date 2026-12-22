@@ -492,20 +492,29 @@ Views.speak = (() => {
     return null;
   }
 
-  function render(root) {
+  function savedLesson() {
     const m = Store.data.module.speak;
+    const li = Number.isInteger(m.lesson) && LESSONS[m.lesson] ? m.lesson : 0;
+    const ii = Number.isInteger(m.item) && LESSONS[li].items[m.item] ? m.item : 0;
+    const hasProgress = li > 0 || ii > 0 ||
+      (Array.isArray(m.doneItems) && m.doneItems.some(key => /^\d+-\d+$/.test(key)));
+    return { li, ii, hasProgress };
+  }
+
+  function render(root) {
     if (shadowS) { drawShadow(root); return; }
-    if (m.lesson >= LESSONS.length) m.lesson = 0;
     if (reviewQueue) {
       // 声母键（c-开头）不属于课程体系，重点练习只排课程项
       while (reviewQueue.length && !findItemByKey(reviewQueue[0])) reviewQueue.shift();
       if (reviewQueue.length) { const pos = findItemByKey(reviewQueue[0]); drawLesson(root, pos.li, pos.ii, true); return; }
       reviewQueue = null;
     }
-    drawLesson(root, m.lesson, m.item);
+    const { li, ii } = savedLesson();
+    drawLesson(root, li, ii);
   }
 
   function drawLesson(root, li, ii, isReview) {
+    cancelSay();
     const lesson = LESSONS[li];
     if (ii >= lesson.items.length) ii = 0;
     const item = lesson.items[ii];
@@ -550,7 +559,8 @@ Views.speak = (() => {
           <button class="btn btn-round" id="btn-listen"><span class="bi">🔊</span>听一听</button>
           <button class="btn btn-round" id="btn-mouth"><span class="bi">👄</span>看口型</button>
           <button class="btn btn-round" id="btn-mirror"><span class="bi">🪞</span>${mirrorOn ? '关镜子' : '照镜子'}</button>
-          <button class="btn btn-round btn-primary" id="btn-say"><span class="bi">🎤</span>轮到你了</button>
+          <button class="btn btn-round btn-primary" id="btn-say"><span class="bi">🎤</span>跟读（用麦克风）</button>
+          <button class="btn btn-round btn-ghost" id="btn-no-mic">不用麦克风</button>
         </div>
 
         <div class="mirror-wrap" id="mirror-wrap" ${mirrorOn ? '' : 'hidden'}>
@@ -622,6 +632,7 @@ Views.speak = (() => {
     });
 
     root.querySelector('#btn-say').addEventListener('click', () => startSay(root, li, ii, item, isReview));
+    root.querySelector('#btn-no-mic').addEventListener('click', () => startManualSay(root, li, ii, item, isReview));
 
     /* 照镜子：切页后自动重挂载已打开的摄像头 */
     if (mirrorOn) attachMirror(root.querySelector('#mirror-video'));
@@ -643,6 +654,7 @@ Views.speak = (() => {
 
   /* ---------- 声母/韵母特训营（共用框架） ---------- */
   function drawPhoneHome(root, famKey) {
+    cancelSay();
     const fam = PHONES[famKey];
     const best = Store.data.module.speak.best;
     const total = fam.all.length;
@@ -681,6 +693,7 @@ Views.speak = (() => {
   }
 
   function drawPhoneWords(root, famKey, cn, idx) {
+    cancelSay();
     const fam = PHONES[famKey];
     const word = cn.words[idx];
     const ck = fam.prefix + '-' + cn.c + '-' + idx;
@@ -710,7 +723,8 @@ Views.speak = (() => {
         <div class="speak-controls" id="ctrl">
           <button class="btn btn-round" id="btn-listen"><span class="bi">🔊</span>听一听</button>
           <button class="btn btn-round" id="btn-mouth"><span class="bi">👄</span>看口型</button>
-          <button class="btn btn-round btn-primary" id="btn-say"><span class="bi">🎤</span>轮到你了</button>
+          <button class="btn btn-round btn-primary" id="btn-say"><span class="bi">🎤</span>跟读（用麦克风）</button>
+          <button class="btn btn-round btn-ghost" id="btn-no-mic">不用麦克风</button>
         </div>
         <div class="speak-nav">
           <span></span>
@@ -728,6 +742,7 @@ Views.speak = (() => {
       word: word.w, t: word.py, py: word.py, emoji: word.emoji, tip: cn.tip, open: 0.6,
       _ck: ck,
       _onNext: goNext,
+      _onDemo: () => drawPhoneWords(root, famKey, cn, idx),
     };
 
     root.querySelector('#cw-back').addEventListener('click', () => drawPhoneHome(root, famKey));
@@ -747,10 +762,12 @@ Views.speak = (() => {
       b.disabled = false;
     });
     root.querySelector('#btn-say').addEventListener('click', () => startSay(root, null, null, item, false));
+    root.querySelector('#btn-no-mic').addEventListener('click', () => startManualSay(root, null, null, item, false));
     root.querySelector('#btn-cnext').addEventListener('click', goNext);
   }
 
   function drawPhoneDone(root, famKey, cn) {
+    cancelSay();
     const fam = PHONES[famKey];
     const best = Store.data.module.speak.best;
     const stars = [0, 1, 2].map(i => best[fam.prefix + '-' + cn.c + '-' + i] || 0);
@@ -775,6 +792,7 @@ Views.speak = (() => {
 
   /* ---------- 热身操 ---------- */
   function drawWarmup(root) {
+    cancelSay();
     let idx = 0;
     clearInterval(warmTimer);
     clearInterval(warmAnim);
@@ -1004,73 +1022,117 @@ Views.speak = (() => {
   }
 
   /* ---------- 跟读环节 ---------- */
-  async function startSay(root, li, ii, item, isReview) {
-    els.ctrl.innerHTML = `
+  function cancelSay() {
+    if (!recState) return;
+    const st = recState;
+    recState = null;
+    st.stopped = true;
+    st.ai = null;
+    clearTimeout(st.timer);
+    if (st.recognition) st.recognition.abort();
+    if (offFrame) { offFrame(); offFrame = null; }
+    stopRecording();
+    Snd.stopMic();
+  }
+
+  function startManualSay(root, li, ii, item, isReview, unavailable = false) {
+    cancelSay();
+    const ctrl = els.ctrl;
+    ctrl.innerHTML = `
       <div class="say-box">
-        <div class="say-title">🎤 轮到你啦，大声说："${item.word}"</div>
+        <div class="say-title" id="manual-say-title" tabindex="-1">不用麦克风也能继续</div>
+        <p>${unavailable ? '麦克风未开启。' : ''}跟着示范练习「${escapeHtml(item.word)}」。不会录音，也不会自动评分。</p>
+        <div class="result-btns">
+          <button class="btn btn-ghost" id="btn-demo-again">回到示范</button>
+          <button class="btn btn-primary btn-xl" id="btn-done2">我练好了</button>
+        </div>
+      </div>`;
+    ctrl.querySelector('#manual-say-title').focus({ preventScroll: true });
+    ctrl.querySelector('#btn-demo-again').addEventListener('click', () => {
+      if (item._onDemo) item._onDemo();
+      else drawLesson(root, li, ii, isReview);
+      root.querySelector('#btn-mouth').focus({ preventScroll: true });
+    });
+    const done = ctrl.querySelector('#btn-done2');
+    done.addEventListener('click', () => {
+      done.disabled = true;
+      ctrl.querySelector('#btn-demo-again').disabled = true;
+      markDoneKey(item._ck || speakKey(li, ii), li, ii);
+      Store.addCount('say');
+      Store.addTrace('say', '跟读练习「' + item.word + '」· 未用麦克风');
+      Store.addStars(1, 'speak');
+      UI.awardStars(1, '完成跟读！').then(() => {
+        if (!ctrl.isConnected) return;
+        if (item._onNext) item._onNext();
+        else drawLesson(root, li, ii, isReview);
+      });
+    });
+  }
+
+  async function startSay(root, li, ii, item, isReview) {
+    cancelSay();
+    const ctrl = els.ctrl;
+    ctrl.innerHTML = `
+      <div class="say-box">
+        <p class="say-title" role="status">正在等待麦克风权限</p>
+        <p>如果浏览器询问权限，可以选择允许，也可以直接练习。</p>
+        <button class="btn btn-ghost btn-xl" id="btn-skip-mic">不用麦克风</button>
+      </div>`;
+
+    const st = { frames: [], ai: null, timer: null, stopped: false };
+    recState = st;
+    const skip = ctrl.querySelector('#btn-skip-mic');
+    skip.focus({ preventScroll: true });
+    skip.addEventListener('click', () => startManualSay(root, li, ii, item, isReview));
+
+    try {
+      await Snd.startMic();
+    } catch (e) {
+      if (recState === st && ctrl.isConnected) startManualSay(root, li, ii, item, isReview, true);
+      return;
+    }
+    if (recState !== st || !ctrl.isConnected) return;
+
+    ctrl.innerHTML = `
+      <div class="say-box">
+        <div class="say-title">🎤 轮到你啦，大声说：「${escapeHtml(item.word)}」</div>
         <div class="say-meter"><div class="say-fill" id="sayfill"></div></div>
         <div class="say-face-row">${UI.faceHTML('face-mid-2')}</div>
         <button class="btn btn-primary btn-xl" id="btn-stop">说完了 👆</button>
         <div class="muted small">最长录 9 秒，说完就点按钮</div>
       </div>`;
-    const face2 = els.ctrl.querySelector('.face-mid-2');
-    const fill = els.ctrl.querySelector('#sayfill');
+    const face2 = ctrl.querySelector('.face-mid-2');
+    const fill = ctrl.querySelector('#sayfill');
+    const stop = ctrl.querySelector('#btn-stop');
+    stop.focus({ preventScroll: true });
+    stop.addEventListener('click', () => finishSay(root, li, ii, item, isReview));
 
-    const st = { frames: [], ai: null, timer: null, stopped: false, ready: false, userStopped: false };
-    recState = st;
-
-    // 先绑定停止按钮，再等待麦克风：权限提示悬而未决时点击也能被记住
-    els.ctrl.querySelector('#btn-stop').addEventListener('click', () => {
-      if (!st.ready) { st.userStopped = true; return; }
-      finishSay(root, li, ii, item, isReview);
+    st.recognition = new AbortController();
+    Snd.recognizeOnce(9500, st.recognition.signal, final => {
+      if (recState === st && !st.stopped) st.ai = final;
     });
-
-    let micOk = true;
-    try { await Snd.startMic(); } catch (e) { micOk = false; }
-
-    if (!micOk) {
-      /* 无麦克风模式：跟读后自评 */
-      recState = null;
-      els.ctrl.innerHTML = `
-        <div class="say-box">
-          <div class="say-title">🎤 大声说："${item.word}"</div>
-          <div class="muted">没有麦克风也可以练：跟着示范大声说出来，<br>说完了点下面的按钮给自己打分吧！</div>
-          <button class="btn btn-primary btn-xl" id="btn-done2">我说完了 ✅</button>
-        </div>`;
-      els.ctrl.querySelector('#btn-done2').addEventListener('click', () => {
-        markDoneKey(item._ck || speakKey(li, ii), li, ii);
-        Store.addCount('say');
-        Store.addTrace('say', '跟读「' + item.word + '」');
-        Store.addStars(1, 'speak');
-        UI.awardStars(1, '完成跟读！').then(() => (item._onNext ? item._onNext() : drawLesson(root, li, ii, isReview)));
-      });
-      return;
-    }
-
-    st.ready = true;
-    Snd.recognizeOnce(9500).then(r => { st.ai = r; });
     startRecording();   // 录下这段跟读，仅用于内存回放
-
     offFrame = Snd.onFrame(fr => {
       if (st.stopped) return;
       st.frames.push(fr);
       UI.setMouth(face2, Math.min(1, fr.level * 1.45));
       fill.style.width = (fr.level * 100).toFixed(1) + '%';
     });
-
     st.timer = setTimeout(() => finishSay(root, li, ii, item, isReview), 9000);
-    if (st.userStopped) finishSay(root, li, ii, item, isReview);
   }
 
   function finishSay(root, li, ii, item, isReview) {
     if (!recState || recState.stopped) return;
-    recState.stopped = true;
-    clearTimeout(recState.timer);
+    const st = recState;
+    st.stopped = true;
+    const ai = st.ai;
+    const frames = st.frames;
+    recState = null;
+    clearTimeout(st.timer);
     if (offFrame) { offFrame(); offFrame = null; }
     stopRecording();
-    const ai = recState.ai;
-    const frames = recState.frames;
-    recState = null;
+    Snd.stopMic();
+    if (st.recognition) st.recognition.abort();
 
     const voiced = frames.filter(f => f.voiced);
     const voicedSec = voiced.reduce((s, f) => s + f.dt, 0);
@@ -1095,7 +1157,7 @@ Views.speak = (() => {
       if (sim >= 0.6 && stars < 2) { stars = 2; tips = tips.filter(t => !t.includes('小')); }
       if (sim >= 0.9) stars = 3;
     } else if (ai === null && voicedSec >= 0.3) {
-      aiLine = `<div class="ai-line muted small">🤖 语音识别不可用（需联网），已按声音大小和时长评分</div>`;
+      aiLine = `<div class="ai-line muted small">🤖 本机语音识别不可用，已按声音大小和时长评分</div>`;
     }
 
     if (stars >= 2) tips.length = 0;
@@ -1202,9 +1264,19 @@ Views.speak = (() => {
     return filtered.length >= 3 ? filtered : pool;   // 该档不足 3 句时放宽到该来源全部
   }
 
-  function drawShadow(root) {
+  function cancelShadow() {
     const s = shadowS;
-    const canRecognize = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+    shadowS = null;
+    if (!s) return;
+    clearTimeout(s.timer);
+    if (s.recognition) s.recognition.abort();
+    Snd.stopSpeak();
+  }
+
+  function drawShadow(root) {
+    cancelSay();
+    const s = shadowS;
+    const canRecognize = Snd.canRecognizeLocally();
 
     if (s.phase === 'intro') {
       const lvMeta = SHADOW_LEVELS.find(x => x.id === s.level);
@@ -1243,7 +1315,7 @@ Views.speak = (() => {
           s.src = b.dataset.shsrc;
           drawShadow(root);
         }));
-      root.querySelector('#sh-back').addEventListener('click', () => { shadowS = null; render(root); });
+      root.querySelector('#sh-back').addEventListener('click', () => { cancelShadow(); render(root); });
       root.querySelector('#sh-start').addEventListener('click', () => { s.phase = 'listen'; shadowNextSent(); drawShadow(root); });
       return;
     }
@@ -1272,7 +1344,7 @@ Views.speak = (() => {
         shadowS = { round: 0, total: 5, score: 0, sent: '', phase: 'listen', level: s.level, src: s.src };
         shadowNextSent(); drawShadow(root);
       });
-      root.querySelector('#sh-home').addEventListener('click', () => { shadowS = null; render(root); });
+      root.querySelector('#sh-home').addEventListener('click', () => { cancelShadow(); render(root); });
       return;
     }
 
@@ -1291,7 +1363,7 @@ Views.speak = (() => {
         <div class="feedback" id="fb">${s.phase === 'result' ? '' : '<span class="muted small">先仔细听，再大声复述</span>'}</div>
         <div class="result-btns" id="sh-btns"></div>
       </div>`;
-    root.querySelector('#sh-quit').addEventListener('click', () => { shadowS = null; render(root); });
+    root.querySelector('#sh-quit').addEventListener('click', () => { cancelShadow(); render(root); });
 
     const btns = root.querySelector('#sh-btns');
     const fb = root.querySelector('#fb');
@@ -1301,11 +1373,21 @@ Views.speak = (() => {
         <button class="btn btn-round" id="sh-hear">🔊 听句子</button>
         <button class="btn btn-primary btn-round" id="sh-say">🎤 我来复述</button>`;
       btns.querySelector('#sh-hear').addEventListener('click', () => Snd.speak(s.sent, { rate: 0.75 }));
-      setTimeout(() => Snd.speak(s.sent, { rate: 0.75 }), 350);
+      s.timer = setTimeout(() => {
+        if (shadowS === s && s.phase === 'listen') Snd.speak(s.sent, { rate: 0.75 });
+      }, 350);
       btns.querySelector('#sh-say').addEventListener('click', async () => {
+        if (shadowS !== s || s.phase !== 'listen') return;
         s.phase = 'judging';
+        btns.querySelectorAll('button').forEach(button => { button.disabled = true; });
+        clearTimeout(s.timer);
+        Snd.stopSpeak();
         fb.innerHTML = '<span class="muted small">🎙 正在听你说……</span>';
-        const res = await Snd.recognizeOnce(6000);
+        const recognition = new AbortController();
+        s.recognition = recognition;
+        const res = await Snd.recognizeOnce(6000, recognition.signal);
+        if (shadowS !== s || s.recognition !== recognition) return;
+        s.recognition = null;
         if (res && res.heard != null) {
           const sim = Snd.textSimilar(res.heard, s.sent);
           s.phase = 'result';
@@ -1327,7 +1409,7 @@ Views.speak = (() => {
       const showBtns = () => {
         btns.innerHTML = '';
         if (ok === null) {
-          fb.innerHTML = `<div class="muted small">本浏览器听不懂语音——请家长听孩子复述后判断：</div>`;
+          fb.innerHTML = `<div class="muted small">本次不使用自动识别，请家长听完后判断：</div>`;
           const b1 = document.createElement('button');
           b1.className = 'btn btn-primary btn-round';
           b1.textContent = '说清楚了 ✅';
@@ -1357,6 +1439,9 @@ Views.speak = (() => {
     }
 
     function shadowScore(good) {
+      if (shadowS !== s || s.advancing) return;
+      s.advancing = true;
+      btns.querySelectorAll('button').forEach(button => { button.disabled = true; });
       if (good) {
         s.score++;
         Store.addCount('say');
@@ -1365,9 +1450,11 @@ Views.speak = (() => {
         UI.confetti(14);
         UI.vibrate(60);
       }
-      setTimeout(() => shadowNext(), 900);
+      s.timer = setTimeout(shadowNext, 900);
     }
     function shadowNext() {
+      if (shadowS !== s) return;
+      s.advancing = false;
       s.round++;
       if (s.round >= s.total) s.phase = 'summary';
       else { s.phase = 'listen'; shadowNextSent(); }
@@ -1398,10 +1485,16 @@ Views.speak = (() => {
 
   const view = {
     id: 'speak',
+    savedLesson,
+    resumeLesson() {
+      reviewQueue = null;
+      cancelShadow();
+      App.navigate('speak');
+    },
     render(root) { render(root); },
     onLeave() {
-      if (offFrame) { offFrame(); offFrame = null; }
-      if (recState) { clearTimeout(recState.timer); recState = null; }
+      cancelSay();
+      cancelShadow();
       clearInterval(warmTimer);
       clearInterval(warmAnim);
       stopRecording();

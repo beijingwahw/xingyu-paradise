@@ -84,20 +84,17 @@ Views.home = (() => {
 
   function buildRecommend() {
     if (!Store.lingToday()) {
-      return { icon: '📋', text: '先做「每日听检」，守护小耳朵', sub: '林氏六音 · 只要 1 分钟', nav: 'listen' };
+      return { icon: '📋', text: '开始今天的家庭听检', sub: '林氏六音 · 记录对声音的回应', nav: 'listen' };
     }
     // 上午设备晨检未完成 → 提醒（晨检是听检的前提）
     const h = new Date().getHours();
     if (!Store.devAllDone() && h >= 6 && h < 12) {
       return { icon: '🔧', text: '还没做「助听设备晨检」', sub: '健康小屋 · 1 分钟五项检查', nav: 'health' };
     }
-    // 听检漏音 → 针对性巩固推荐
+    // 家庭听检点选与播放音不一致 → 查看记录，不作归因
     const missed = Store.lingToday().missed || [];
-    if (missed.some(k => k === 's' || k === 'sh')) {
-      return { icon: '🎚️', text: '今天漏听了高频音，练一练分频察知', sub: '小小听力家 · 分频察知', nav: 'listen' };
-    }
-    if (missed.some(k => k === 'm' || k === 'u')) {
-      return { icon: '🔤', text: '今天漏听了低频音，去声韵特训巩固', sub: '我会说话 · 声韵特训', nav: 'speak' };
+    if (missed.length) {
+      return { icon: '📋', text: '今天有些点选与播放音不一致', sub: '查看家庭听检记录 · 不是诊断结果', nav: 'health' };
     }
     const weak = Store.speakWeakKeys();
     if (weak.length) {
@@ -177,6 +174,7 @@ Views.home = (() => {
     const streak = Store.streak();
     const planDone = Store.planDoneMap();
     const rec = buildRecommend();
+    const resume = Views.speak.savedLesson();
     const lt = Store.lingToday();
     const lv = levelOf(d.lifetimeStars || d.totalStars);
     const s = d.settings;
@@ -224,8 +222,8 @@ Views.home = (() => {
         const lt = Store.lingMissTrend();
         return lt.persistent.length ? `
           <button class="hint-bar ling-warn-bar" id="fitting-warn">
-            ⚠️ 「${lt.persistent.join('、')}」最近 5 次听检<b>连续漏听</b>——建议尽快调机，
-            并带上健康小屋的「调机提醒卡」给听力师 <span class="link-btn">查看 →</span>
+            最近 5 次家庭听检中，「${escapeHtml(lt.persistent.join('、'))}」的播放音都与点选不一致。
+            如有疑问，可把记录带给听力专业人员。 <span class="link-btn">查看记录 →</span>
           </button>` : '';
       })()}
       ${(() => {
@@ -251,8 +249,23 @@ Views.home = (() => {
           </div>
           <div class="level-bar"><i style="width:${lv.pct}%"></i></div>
         </div>
-        <button class="icon-btn help-btn" id="help-btn" title="玩法说明">❓</button>
+        <button class="icon-btn help-btn" id="help-btn" title="玩法说明" aria-label="玩法说明" aria-haspopup="dialog">❓</button>
       </div>
+
+      <button type="button" class="home-aac-entry" data-nav="aac">
+        <span class="home-aac-mark" aria-hidden="true">✦</span>
+        <span class="home-aac-copy"><strong>我想说</strong><span>点卡片表达，不用开麦</span></span>
+        <span class="home-aac-arrow" aria-hidden="true">→</span>
+      </button>
+
+      <section class="panel mini-panel family-shortcuts" aria-labelledby="family-shortcuts-title">
+        <h2 id="family-shortcuts-title">家长快捷入口</h2>
+        <p>发音课：第 ${resume.li + 1} 课 · 第 ${resume.ii + 1} 项</p>
+        <div class="family-shortcut-actions">
+          <button type="button" class="btn btn-ghost" id="home-speak-resume">${resume.hasProgress ? '继续发音课' : '开始发音课'}</button>
+          <button type="button" class="btn btn-ghost" id="home-practice-records">查看练习记录</button>
+        </div>
+      </section>
 
       <div class="daily-panel panel mini-panel">
         <div class="dp-head">
@@ -308,6 +321,8 @@ Views.home = (() => {
 
     root.querySelectorAll('[data-nav]').forEach(b =>
       b.addEventListener('click', () => App.navigate(b.dataset.nav)));
+    root.querySelector('#home-speak-resume').addEventListener('click', Views.speak.resumeLesson);
+    root.querySelector('#home-practice-records').addEventListener('click', App.openPracticeRecords);
     const fittingWarn = root.querySelector('#fitting-warn');
     if (fittingWarn) fittingWarn.addEventListener('click', () => App.navigate('health'));
     const careWarn = root.querySelector('#care-warn');
@@ -326,21 +341,48 @@ Views.home = (() => {
       b.addEventListener('click', () => openTraceDetail(+b.dataset.tr)));
     root.querySelector('#avatar-btn').addEventListener('click', () => App.openDressShop());
     root.querySelector('#ling-chip').addEventListener('click', () => App.navigate('listen'));
-    root.querySelector('#help-btn').addEventListener('click', () => {      UI.modal({
+    const helpButton = root.querySelector('#help-btn');
+    helpButton.addEventListener('click', () => {
+      const app = document.getElementById('app');
+      const wasInert = app.hasAttribute('inert');
+      const { root: overlay, close } = UI.modal({
         title: '❓ 玩法说明（给家长的指引）',
         body: `
           <div class="ach-list">
-            <div class="ach-item"><div class="ach-ic">📋</div><div><b>每天先做听检</b>：小小听力家里的「林氏六音」，1 分钟确认设备工作正常</div></div>
+            <div class="ach-item"><div class="ach-ic">📋</div><div><b>每天先做听检</b>：小小听力家里的「林氏六音」用来记录回应，不能判断设备是否正常</div></div>
             <div class="ach-item"><div class="ach-ic">🎤</div><div><b>声音魔法屋</b>：孩子对着屏幕发声，画面会动——先让他敢发声、爱发声</div></div>
             <div class="ach-item"><div class="ach-ic">🤸</div><div><b>我会说话</b>：先做口部热身操，再上课程或声母特训；跟读后可以"听示范 / 听自己"对比</div></div>
-            <div class="ach-item"><div class="ach-ic">👂</div><div><b>小小听力家</b>：从"察知"游戏开始，依次挑战分辨→识别→理解；听检漏 s/sh 时多玩"分频察知"</div></div>
+            <div class="ach-item"><div class="ach-ic">👂</div><div><b>小小听力家</b>：从"察知"游戏开始，依次挑战分辨→识别→理解</div></div>
             <div class="ach-item"><div class="ach-ic">🤟</div><div><b>手语乐园</b>：分类学手语 + 情景剧场对话串练</div></div>
             <div class="ach-item"><div class="ach-ic">📖</div><div><b>词语认知</b>：看图学词 → 配对 → 句子工厂组句 → 故事剧场排顺序</div></div>
             <div class="ach-item"><div class="ach-ic">🏡</div><div><b>健康小屋</b>：发音进度地图看薄弱音、写观察日记、一键生成周报发给康复老师</div></div>
           </div>
           <p class="muted small">建议每天 15~30 分钟，多次短时；完成每日任务可以开宝箱！</p>`,
         actions: [{ label: '明白了', primary: true }],
+        onClose: () => {
+          if (!wasInert) app.removeAttribute('inert');
+          window.removeEventListener('hashchange', close);
+          if (helpButton.isConnected) helpButton.focus({ preventScroll: true });
+        },
       });
+      const dialog = overlay.querySelector('.ui-modal');
+      const heading = dialog.querySelector('.ui-modal-title');
+      const done = dialog.querySelector('.ui-modal-actions button');
+      heading.id = 'home-help-title';
+      heading.tabIndex = -1;
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-labelledby', heading.id);
+      app.setAttribute('inert', '');
+      heading.focus({ preventScroll: true });
+      dialog.addEventListener('keydown', e => {
+        if (e.key === 'Escape' || e.key === 'Tab') {
+          e.preventDefault();
+          if (e.key === 'Escape') close();
+          else done.focus();
+        }
+      });
+      window.addEventListener('hashchange', close, { once: true });
     });
     const chestBtn = root.querySelector('#open-chest');
     if (chestBtn) chestBtn.addEventListener('click', async () => {

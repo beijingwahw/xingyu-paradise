@@ -39,6 +39,8 @@ const UI = (() => {
 
   /* ---------- 彩带庆祝 ---------- */
   function confetti(n = 42) {
+    if (typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const colors = ['#FF6B81', '#FFD93D', '#6BCB77', '#4D96FF', '#B983FF', '#FF9F45'];
     const wrap = el('<div class="ui-confetti"></div>');
     for (let i = 0; i < n; i++) {
