@@ -60,26 +60,46 @@ body {
 .icon-btn:active { transform: scale(0.92); }
 
 /* ============ 主区域与底部导航 ============ */
-.view { flex: 1; width: 100%; max-width: 860px; margin: 0 auto; padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); }
+/* 底栏预留实际高度；缩放或安全区变化时不遮挡最后一项内容。 */
+:root { --tabbar-height: calc(64px + env(safe-area-inset-bottom)); }
+html { scroll-padding-bottom: calc(var(--tabbar-height) + 10px); }
+.view { flex: 1; width: 100%; max-width: 860px; margin: 0 auto;
+  padding: 16px 16px calc(var(--tabbar-height) + 16px); }
 
 #tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
-  display: flex; justify-content: space-around; gap: 2px;
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px;
   background: rgba(255, 251, 243, 0.96);
   border-top: 2px solid rgba(255, 214, 165, 0.7);
-  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-  overflow-x: auto;
+  padding-block: 5px calc(5px + env(safe-area-inset-bottom));
+  padding-inline: max(6px, env(safe-area-inset-left), calc((100% - 860px) / 2))
+                  max(6px, env(safe-area-inset-right), calc((100% - 860px) / 2));
 }
 .tab {
-  border: none; background: transparent; cursor: pointer;
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  min-width: 52px; padding: 6px 8px; border-radius: 14px;
-  color: var(--tx-light); font-family: inherit;
+  background: transparent; cursor: pointer; border: 2px solid transparent;
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px;
+  min-width: 0; min-height: 48px; padding: 3px 2px; border-radius: 12px;
+  color: var(--tx); font: inherit;
 }
-.tab-icon { font-size: 1.55rem; line-height: 1.2; }
-.tab-name { font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
-.tab.on { background: #FFE9CB; color: var(--tx); }
-.tab.on .tab-icon { transform: scale(1.15) translateY(-2px); }
+.tab-icon { font-size: 1.23em; line-height: 1.08; }
+.tab-name {
+  max-width: 100%; font-size: .85em; font-weight: 750; line-height: 1.2;
+  white-space: normal; overflow-wrap: anywhere; text-align: center;
+}
+.tab.on { background: #FFE9CB; color: var(--tx); border-color: currentColor; }
+#tabbar .tab:focus-visible { outline: 3px solid currentColor; outline-offset: -4px; }
+@media (max-width: 42rem) {
+  :root { --tabbar-height: calc(116px + env(safe-area-inset-bottom)); }
+  #tabbar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 32rem) and (max-height: 28rem) {
+  :root { --tabbar-height: calc(64px + env(safe-area-inset-bottom)); }
+  #tabbar { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
+@media (forced-colors: active) {
+  #tabbar .tab.on { border-color: Highlight; }
+  #tabbar .tab:focus-visible { outline-color: Highlight; }
+}
 
 /* ============ 通用元件 ============ */
 .panel {
@@ -257,6 +277,11 @@ body {
 .ui-star { display: inline-block; opacity: 0; transform: scale(0.2) rotate(-30deg); }
 .ui-star.pop { animation: star-pop 0.5s cubic-bezier(0.2, 1.6, 0.4, 1) forwards; }
 @keyframes star-pop { to { opacity: 1; transform: scale(1) rotate(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-confetti { display: none; }
+  .ui-star-card { animation: none; }
+  .ui-star, .ui-star.pop { opacity: 1; transform: none; animation: none; }
+}
 .ui-star-tap { color: var(--tx-light); font-size: 0.8rem; margin-top: 10px; }
 
 .ui-modal-overlay {
@@ -273,6 +298,15 @@ body {
 .ui-modal-title { font-size: 1.2rem; font-weight: 800; margin-bottom: 12px; }
 .ui-modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
 .ui-modal-actions .btn { padding: 10px 20px; font-size: 0.95rem; }
+
+.welcome-modal {
+  display: flex; flex-direction: column; overflow: hidden; padding: clamp(8px, 3dvh, 22px);
+}
+.welcome-modal .ui-modal-title { flex: 0 0 auto; margin-bottom: clamp(4px, 2dvh, 12px); }
+.welcome-modal .ui-modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.welcome-modal .ui-modal-actions { flex: 0 0 auto; margin-top: clamp(4px, 2dvh, 18px); }
+.welcome-modal .ui-modal-actions .btn { min-height: 48px; }
+@media (prefers-reduced-motion: reduce) { .welcome-modal { animation: none; } }
 
 /* ============ 声音魔法屋 ============ */
 .voice-tabs, .mode-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
@@ -1402,9 +1436,185 @@ body.night .sg-dots .cdot { background: #3E382E; }
   .speak-word { letter-spacing: 3px; }
   .hero-hi { font-size: 1.15rem; }
   .face.face-big .face-inner { width: 150px; height: 150px; }
-  .tab-name { font-size: 0.64rem; }
-  .tab { min-width: 46px; padding: 6px 6px; }
 }
-@media (min-width: 900px) {
-  .view { padding-bottom: 120px; }
+
+/* ---------- AAC：星光入口 / 安静表达 / 大字展示 ---------- */
+.home-aac-entry, .aac-panel {
+  --aac-ink: #143640;
+  --aac-paper: #eefaf8;
+  --aac-accent: #235b68;
+  --aac-line: #557782;
+}
+body.night .home-aac-entry, body.night .aac-panel {
+  --aac-ink: #eafbf7;
+  --aac-paper: #172d36;
+  --aac-accent: #a8ddd8;
+  --aac-line: #8ab8bd;
+}
+body.contrast .home-aac-entry, body.contrast .aac-panel {
+  --aac-ink: #101d26;
+  --aac-paper: #fff;
+  --aac-accent: #101d26;
+  --aac-line: #101d26;
+}
+.home-aac-entry {
+  width: 100%; min-height: 76px; margin: 0 0 12px; padding: 12px 16px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
+  border: 2px solid var(--aac-line); border-radius: var(--radius);
+  text-align: left; font: inherit; color: var(--aac-ink); background: var(--aac-paper); cursor: pointer;
+}
+.home-aac-mark {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
+  color: var(--aac-paper); background: var(--aac-accent); font-size: 1.45em;
+}
+.home-aac-copy { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.home-aac-copy strong { font-size: 1.35em; }
+.home-aac-arrow { font-size: 1.35em; }
+
+.aac-sent-head, .aac-sent-actions, .aac-display-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.aac-sent-head, .aac-sent-actions, .aac-mode-note { width: 100%; }
+.aac-sent-head, .aac-display-head { justify-content: space-between; }
+.aac-sent-head h2, .aac-display-head h2 { margin: 0; font-size: 1.15em; }
+.aac-mode-note { margin: 0; line-height: 1.5; }
+.aac-limit-note {
+  position: fixed; z-index: 40; inset: auto 12px calc(var(--tabbar-height) + 8px);
+  max-width: 32rem; margin: 0 auto; pointer-events: none;
+}
+.aac-limit-note:not(:empty) {
+  padding: 8px 12px; border: 1px solid var(--aac-line); border-radius: 12px;
+  background: var(--aac-paper); color: var(--aac-ink); font-weight: 700;
+}
+.aac-sent-bar .aac-sent-chips { flex: 1 0 100%; min-width: 0; }
+.aac-sent-chips .aac-chip { min-height: 48px; max-width: 100%; overflow-wrap: anywhere; }
+.aac-action {
+  min-height: 48px; min-width: 48px; max-width: 100%; padding: 7px 12px;
+  border: 2px solid var(--aac-line); border-radius: 12px;
+  background: var(--aac-paper); color: var(--aac-ink);
+  font: inherit; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; cursor: pointer;
+}
+.aac-action-primary, .aac-action[aria-pressed="true"] {
+  background: var(--aac-accent); color: var(--aac-paper); border-color: var(--aac-accent);
+}
+.aac-action:disabled { opacity: .55; cursor: default; }
+.home-aac-entry:focus-visible, .aac-panel button:focus-visible, .aac-picker > summary:focus-visible {
+  outline: 3px solid var(--aac-accent); outline-offset: 3px;
+}
+.aac-panel .aac-card.urgent { animation: none; }
+
+.aac-display {
+  width: min(50rem, calc(100% - 1rem)); max-width: none;
+  max-height: calc(100% - 1rem); max-height: calc(100dvh - 1rem);
+  margin: auto; padding: clamp(12px, 4vw, 32px); overflow: auto;
+  border: 3px solid var(--aac-line); border-radius: var(--radius);
+  background: var(--aac-paper); color: var(--aac-ink); font: inherit;
+}
+.aac-display::backdrop { background: rgba(6, 21, 32, .78); }
+.aac-display-head {
+  position: sticky; top: 0; padding: 4px; margin: -4px; background: var(--aac-paper);
+}
+.aac-display-text {
+  margin: .5em 0; text-align: center; font-weight: 850; line-height: 1.25;
+  font-size: clamp(2em, calc(1.35em + 7vw), 6em); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+@media (forced-colors: active) {
+  .home-aac-entry:focus-visible, .aac-panel button:focus-visible, .aac-picker > summary:focus-visible { outline-color: Highlight; }
+  .home-aac-entry, .aac-action, .aac-display { border-color: ButtonText; }
+  .aac-action[aria-pressed="true"] { border-color: Highlight; }
+}
+
+/* 家长入口与最近练习：复用两端主题，窄屏自然换行 */
+.family-shortcuts, .practice-records { margin-bottom: 12px; }
+.family-shortcuts h2, .practice-records h2 { margin: 0; font-size: 1.2em; }
+#practice-records-title:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.family-shortcuts p, .practice-records p { margin: .45em 0; line-height: 1.5; }
+.family-shortcut-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.family-shortcut-actions .btn {
+  min-height: 48px; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+}
+.family-shortcut-actions .btn:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+.practice-record-list { margin: .6em 0 0; padding: 0; list-style: none; }
+.practice-record-row {
+  display: flex; flex-wrap: wrap; gap: .35em .9em; align-items: baseline;
+  min-width: 0; padding: .55em 0; line-height: 1.55; overflow-wrap: anywhere;
+}
+.practice-record-row + .practice-record-row { border-top: 1px solid currentColor; }
+.practice-record-row time { font-variant-numeric: tabular-nums; }
+
+/* 星窗：静态星徽、清晰的点选层级与低眩光展示牌 */
+.home-aac-entry {
+  min-height: 88px;
+  background-image: radial-gradient(ellipse at 0 100%, #ffc95c2e, transparent 64%);
+}
+.home-aac-mark {
+  width: 48px; height: 48px; color: #372406;
+  background: #ffdf8e; border: 2px solid #986829;
+  box-shadow: 0 0 0 4px #ffc95c2e;
+}
+.home-aac-copy { gap: 4px; line-height: 1.4; }
+.home-aac-copy strong { line-height: 1.2; }
+
+.aac-panel .aac-sent-bar, body.night .aac-panel .aac-sent-bar {
+  gap: 12px; color: var(--aac-ink); background: var(--aac-paper);
+  border-color: var(--aac-line);
+}
+.aac-panel .aac-sent-chips {
+  min-height: 48px; align-items: center; padding-block: 8px;
+  border-block: 1px solid var(--aac-line);
+}
+.aac-panel .aac-card {
+  min-height: 104px; color: var(--aac-ink); overflow-wrap: anywhere;
+}
+.aac-panel .aac-cell .aac-card { padding-inline: 8px 52px; }
+.aac-panel .aac-card .aac-w { font-size: 1.05em; }
+.aac-panel .fav-star, .aac-panel .fav-wrap .fav-star {
+  min-width: 44px; min-height: 44px; color: var(--aac-accent);
+  background: var(--aac-paper); border-color: var(--aac-line);
+}
+.aac-panel .fav-star.on { color: #372406; background: #ffdf8e; border-color: #986829; }
+.aac-panel .pool-chip, .aac-panel .chip {
+  min-height: 44px; max-width: 100%; font-size: .92em; overflow-wrap: anywhere;
+}
+.aac-panel .aac-tabs { overflow: visible; }
+.aac-panel [hidden] { display: none; }
+.aac-picker > summary, .aac-panel button { scroll-margin-block-start: 5rem; }
+.aac-picker > summary { margin-block-end: 8px; }
+.aac-board-title { margin: 12px 0 0; color: var(--aac-ink); font-size: 1.08em; }
+.aac-card-hint { margin: 10px 0; }
+.aac-panel .aac-tabs .chip.active, .aac-panel .aac-scene-row .chip.active {
+  background: var(--aac-accent); color: var(--aac-paper); border-color: var(--aac-accent);
+}
+.aac-panel .aac-suggest { animation: none; }
+
+.aac-display {
+  --aac-paper: #102734; --aac-ink: #fff2cf;
+  --aac-line: #97bdb7; --aac-accent: #ade7de;
+}
+body.contrast .aac-display {
+  --aac-paper: #fff; --aac-ink: #101d26;
+  --aac-line: #101d26; --aac-accent: #101d26;
+}
+.aac-display-head {
+  margin: 0; padding: 4px 0 10px; border-block-end: 1px solid var(--aac-line);
+}
+.aac-display-text { text-wrap: balance; line-height: 1.22; letter-spacing: .015em; }
+@media (max-width: 26rem) {
+  .aac-sent-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aac-sent-actions .aac-action { min-width: 0; }
+  .aac-sent-actions .aac-action-primary { grid-column: 1 / -1; }
+}
+@media (forced-colors: active) {
+  .home-aac-entry, .home-aac-mark, .aac-panel .fav-star, .aac-panel .fav-star.on {
+    border: 2px solid ButtonText; box-shadow: none; background: ButtonFace; color: ButtonText;
+  }
+  .aac-panel .aac-tabs .chip.active, .aac-panel .aac-scene-row .chip.active,
+  .aac-action[aria-pressed="true"] { border: 2px solid Highlight; }
+  .aac-display-head, .aac-panel .aac-sent-chips { border-color: CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-hero .hero-avatar, .rec-card, .dp-chest-btn, .aac-panel .aac-card { animation: none; }
+  .aac-panel .aac-card, .family-shortcut-actions .btn { transition: none; }
+  .aac-panel .aac-card:active, .family-shortcut-actions .btn:active, .rec-card:active { transform: none; }
+  body.flash-ok::after, body.flash-no::after { animation: none; }
 }

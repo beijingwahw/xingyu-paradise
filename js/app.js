@@ -19,17 +19,21 @@ const App = (() => {
 
   let currentId = null;
   let currentView = null;
+  let focusRecordsOnHealthEntry = false;
 
   /* ---------- 路由 ---------- */
   function parseHash() {
     const m = location.hash.match(/^#\/?([a-z]+)/i);
     return m ? m[1].toLowerCase() : 'home';
   }
-  function navigate(id) {
+  function navigate(id, focusRecords = false) {
+    focusRecordsOnHealthEntry = focusRecords && id === 'health' && id !== currentId;
     if (id === currentId) return;
     location.hash = '#/' + id;
   }
-  function show(id) {
+  function openPracticeRecords() { navigate('health', true); }
+
+  function show(id, focusRecords = false) {
     if (!Views[id]) id = 'home';
     if (currentView && currentView.onLeave) { try { currentView.onLeave(); } catch (e) {} }
     currentId = id;
@@ -40,10 +44,21 @@ const App = (() => {
     root.className = 'view';
     currentView.render(root);
     window.scrollTo(0, 0);
+    if (focusRecords && id === 'health') {
+      const heading = root.querySelector('#practice-records-title');
+      if (heading) {
+        heading.focus({ preventScroll: true });
+        const topbarHeight = document.getElementById('topbar').getBoundingClientRect().height;
+        const top = window.scrollY + heading.getBoundingClientRect().top - topbarHeight - 12;
+        window.scrollTo(0, Math.max(0, top));
+      }
+    }
   }
   window.addEventListener('hashchange', () => {
     const id = parseHash();
-    if (id !== currentId) show(id);
+    const focusRecords = focusRecordsOnHealthEntry && id === 'health';
+    focusRecordsOnHealthEntry = false;
+    if (id !== currentId) show(id, focusRecords);
   });
 
   /* ---------- 顶栏 ---------- */
@@ -69,15 +84,25 @@ const App = (() => {
   }
 
   /* ---------- 底部导航 ---------- */
+  function syncTabbarSpace() {
+    const nav = document.getElementById('tabbar');
+    const height = Math.ceil(nav.getBoundingClientRect().height);
+    if (height > 0) document.documentElement.style.setProperty('--tabbar-height', height + 'px');
+  }
+
   function renderTabs() {
     const nav = document.getElementById('tabbar');
+    const hadFocus = nav.contains(document.activeElement);
     nav.innerHTML = TABS.map(t => `
-      <button class="tab ${t.id === currentId ? 'on' : ''}" data-t="${t.id}">
-        <span class="tab-icon">${t.icon}</span>
+      <button type="button" class="tab ${t.id === currentId ? 'on' : ''}" data-t="${t.id}"${t.id === currentId ? ' aria-current="page"' : ''}>
+        <span class="tab-icon" aria-hidden="true">${t.icon}</span>
         <span class="tab-name">${t.name}</span>
       </button>`).join('');
     nav.querySelectorAll('.tab').forEach(b =>
       b.addEventListener('click', () => navigate(b.dataset.t)));
+    const active = nav.querySelector('.tab.on');
+    if (hadFocus && active) active.focus({ preventScroll: true });
+    syncTabbarSpace();
   }
 
   /* ---------- 设置 ---------- */
@@ -87,6 +112,7 @@ const App = (() => {
     document.body.classList.toggle('contrast', !!s.contrast);
     document.body.classList.toggle('night', s.dark === true);
     Snd.setVolume(s.volume);
+    syncTabbarSpace();
   }
 
   function openSettings() {
@@ -357,7 +383,10 @@ const App = (() => {
     if (Store.data.settings.introShown) return;
     Store.data.settings.introShown = true;
     Store.save();
-    UI.modal({
+    const app = document.getElementById('app');
+    const wasInert = app.hasAttribute('inert');
+    const previous = document.activeElement;
+    const { root: overlay, close } = UI.modal({
       title: '🌟 欢迎来到星语乐园',
       body: `
         <p>这里是专为<b>听障小朋友</b>设计的康复乐园，声音会变成看得见的魔法！</p>
@@ -370,7 +399,48 @@ const App = (() => {
         </div>
         <p class="muted small">👨‍👩‍👧 给家长：建议每天使用 15~30 分钟（多次短时），点击右上角 ⚙️ 可调整音量、语速和字体大小。</p>`,
       actions: [{ label: '开始训练 🚀', primary: true }],
+      onClose: () => {
+        if (!wasInert) app.removeAttribute('inert');
+        window.removeEventListener('hashchange', close);
+        const fallback = app.querySelector('.home-aac-entry, #tabbar .tab.on');
+        const target = previous && previous.isConnected && previous !== document.body ? previous : fallback;
+        if (target) {
+          target.focus({ preventScroll: true });
+          if (target === fallback) target.scrollIntoView({ block: 'nearest' });
+        }
+      },
     });
+    const dialog = overlay.querySelector('.ui-modal');
+    const heading = dialog.querySelector('.ui-modal-title');
+    const content = dialog.querySelector('.ui-modal-body');
+    const start = dialog.querySelector('.ui-modal-actions button');
+    dialog.classList.add('welcome-modal');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'welcome-title');
+    heading.id = 'welcome-title';
+    heading.tabIndex = -1;
+    content.tabIndex = 0;
+    content.setAttribute('role', 'region');
+    content.setAttribute('aria-label', '使用说明');
+    app.setAttribute('inert', '');
+    heading.focus({ preventScroll: true });
+    dialog.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      } else if (e.key === 'Tab') {
+        const focused = document.activeElement;
+        if (e.shiftKey && (focused === heading || focused === content)) {
+          e.preventDefault();
+          start.focus();
+        } else if (!e.shiftKey && focused === start) {
+          e.preventDefault();
+          content.focus();
+        }
+      }
+    });
+    window.addEventListener('hashchange', close, { once: true });
   }
 
   /* ---------- 训练时长统计（每 30 秒心跳）+ 休息提醒 ---------- */
@@ -382,8 +452,11 @@ const App = (() => {
       Store.snapToday();
       sessionSec += 30;
       if (sessionSec >= 15 * 60) {
+        const remindersOn = Store.data.settings.restRemind !== false;
+        // 沟通板不是练习关卡；保留到期提醒，等离开后再提示。
+        if (remindersOn && currentId === 'aac') return;
         sessionSec = 0;
-        if (Store.data.settings.restRemind !== false) showRestReminder();
+        if (remindersOn) showRestReminder();
       }
     }, 30000);
   }
@@ -411,6 +484,11 @@ const App = (() => {
     applySettings();
     bindAchievements();
     show(parseHash());
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(syncTabbarSpace).observe(document.getElementById('tabbar'));
+    } else {
+      window.addEventListener('resize', syncTabbarSpace);
+    }
     startHeartbeat();
     setTimeout(maybeWelcome, 600);
     // PWA 离线缓存（https / localhost 下生效，file:// 自动跳过）
@@ -421,5 +499,5 @@ const App = (() => {
 
   document.addEventListener('DOMContentLoaded', init);
 
-  return { navigate, moduleCards, openSettings, openDressShop, refresh: () => show(currentId) };
+  return { navigate, openPracticeRecords, moduleCards, openSettings, openDressShop, refresh: () => show(currentId) };
 })();

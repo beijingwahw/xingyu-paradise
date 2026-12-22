@@ -3,7 +3,8 @@
  * 安装时预缓存全部静态资源，之后 cache-first 离线可用。
  * ============================================================ */
 'use strict';
-const CACHE = 'xingyu-v128';
+const CACHE = 'xingyu-v129';
+const APP_CACHE = /^xingyu-v[0-9]+$/;
 const ASSETS = [
   './',
   'index.html',
@@ -34,7 +35,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && APP_CACHE.test(k)).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -43,7 +44,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   e.respondWith(
-    caches.match(req).then(hit => {
+    caches.match(req, { cacheName: CACHE }).then(hit => {
       if (hit) return hit;
       return fetch(req).then(res => {
         // 更新缓存中的静态资源
@@ -52,7 +53,7 @@ self.addEventListener('fetch', e => {
           caches.open(CACHE).then(c => c.put(req, copy));
         }
         return res;
-      }).catch(() => caches.match('./index.html'));
+      }).catch(() => caches.match('./index.html', { cacheName: CACHE }));
     })
   );
 });

@@ -255,8 +255,15 @@ const Snd = (() => {
     lastT: 0, frameNo: 0,
   };
 
+  let pendingMic = null;
+
+  function releaseMicStream(stream) {
+    stream.getTracks().forEach(track => track.stop());
+  }
+
   async function startMic(timeoutMs = 5000) {
     if (mic.running) return true;
+    if (pendingMic) pendingMic.cancel();
     mic.error = '';
     if (!window.isSecureContext) {
       mic.error = '麦克风需要通过本地服务器（start.bat）或 https 打开本软件后使用';
@@ -266,28 +273,57 @@ const Snd = (() => {
       mic.error = '当前浏览器不支持麦克风采集';
       throw new Error(mic.error);
     }
-    // 权限提示可能一直悬而未决，加超时避免界面卡死
-    const stream = await Promise.race([
-      navigator.mediaDevices.getUserMedia({
+    // 取消或超时不能撤回浏览器的提示，必须主动关闭迟到的轨道。
+    let valid = true, timer, acquired;
+    const req = {};
+    const cancelled = new Promise((_, reject) => {
+      req.cancel = () => {
+        valid = false;
+        reject(new DOMException('已取消麦克风请求', 'AbortError'));
+      };
+      timer = setTimeout(() => {
+        valid = false;
+        reject(new Error('打开麦克风超时：请检查浏览器的麦克风权限设置'));
+      }, timeoutMs);
+    });
+    pendingMic = req;
+    try {
+      const capture = navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      }),
-      new Promise((_, rej) => setTimeout(
-        () => rej(new Error('打开麦克风超时：请检查浏览器的麦克风权限设置')),
-        timeoutMs)),
-    ]);
-    const c = ensure(); if (!c) throw new Error('Web Audio 不可用');
-    mic.stream = stream;
-    const src = c.createMediaStreamSource(stream);
-    mic.analyser = c.createAnalyser();
-    mic.analyser.fftSize = 2048;
-    mic.analyser.smoothingTimeConstant = 0.4;
-    src.connect(mic.analyser);           // 只分析，不外放，避免啸叫
-    mic.buf = new Float32Array(mic.analyser.fftSize);
-    mic.running = true;
-    mic.frameNo = 0;
-    mic.lastT = performance.now();
-    loop();
-    return true;
+      }).then(stream => {
+        if (!valid) {
+          releaseMicStream(stream);
+          throw new DOMException('已取消麦克风请求', 'AbortError');
+        }
+        acquired = stream;
+        return stream;
+      });
+      const stream = await Promise.race([capture, cancelled]);
+      if (!valid) throw new DOMException('已取消麦克风请求', 'AbortError');
+      const c = ensure();
+      if (!c) throw new Error('Web Audio 不可用');
+      const src = c.createMediaStreamSource(stream);
+      const analyser = c.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.4;
+      src.connect(analyser);           // 只分析，不外放，避免啸叫
+      mic.stream = stream;
+      mic.analyser = analyser;
+      mic.buf = new Float32Array(analyser.fftSize);
+      mic.running = true;
+      mic.frameNo = 0;
+      mic.lastT = performance.now();
+      loop();
+      return true;
+    } catch (err) {
+      if (acquired && mic.stream === acquired) stopMic();
+      else if (acquired) releaseMicStream(acquired);
+      throw err;
+    } finally {
+      valid = false;
+      clearTimeout(timer);
+      if (pendingMic === req) pendingMic = null;
+    }
   }
 
   function loop() {
@@ -315,9 +351,10 @@ const Snd = (() => {
   }
 
   function stopMic() {
+    if (pendingMic) pendingMic.cancel();
     mic.running = false;
     cancelAnimationFrame(mic.raf);
-    if (mic.stream) { mic.stream.getTracks().forEach(t => t.stop()); mic.stream = null; }
+    if (mic.stream) { releaseMicStream(mic.stream); mic.stream = null; }
     mic.level = 0; mic.voiced = false; mic.pitch = -1;
   }
 
@@ -362,31 +399,53 @@ const Snd = (() => {
   }
 
   /* ============ 语音识别（可选增强，需浏览器支持） ============ */
-  /** 识别一次，返回 {heard, ok} 或 null（不支持/失败） */
-  function recognizeOnce(timeoutMs = 6000) {
+  function canRecognizeLocally() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    return !!(SR && SR.prototype && 'processLocally' in SR.prototype);
+  }
+  /** 只允许设备上识别；不支持或失败时使用现有的无识别流程。 */
+  function recognizeOnce(timeoutMs = 6000, signal = null, onFinal = null) {
     return new Promise(resolve => {
+      if ((signal && signal.aborted) || !canRecognizeLocally()) return resolve(null);
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) return resolve(null);
       let rec;
-      try { rec = new SR(); } catch (e) { return resolve(null); }
+      try {
+        rec = new SR();
+        rec.processLocally = true;
+        if (rec.processLocally !== true) return resolve(null);
+      } catch (e) { return resolve(null); }
       rec.lang = 'zh-CN';
       rec.interimResults = false;
       rec.maxAlternatives = 1;
       let settled = false;
       let heard = null;
-      const done = r => {
+      let timer = null;
+      const done = (r, abort = false) => {
         if (settled) return;
         settled = true;
-        try { rec.stop(); } catch (e) {}
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        try { if (abort) rec.abort(); else rec.stop(); } catch (e) {}
         resolve(r);
       };
+      const onAbort = () => done(null, true);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       rec.onresult = e => {
-        try { heard = e.results[0][0].transcript || ''; } catch (err) { heard = ''; }
+        if (settled || !e.results) return;
+        const first = Number.isInteger(e.resultIndex) ? e.resultIndex : 0;
+        for (let i = first; i < e.results.length; i++) {
+          const result = e.results[i];
+          const value = result && result.isFinal && result[0] && result[0].transcript;
+          if (typeof value !== 'string' || !value.trim()) continue;
+          heard = value;
+          // 完成按钮不等待 onend；只有此前送达的最终结果可以计入。
+          if (onFinal) onFinal({ heard, soft: true });
+        }
       };
       rec.onerror = () => done(heard != null ? { heard, soft: true } : null);
       rec.onend = () => done(heard != null ? { heard, soft: true } : null);
-      try { rec.start(); } catch (e) { return resolve(null); }
-      setTimeout(() => done(heard != null ? { heard, soft: true } : null), timeoutMs);
+      try { rec.start(); } catch (e) { done(null); return; }
+      if (!settled) timer = setTimeout(() => done(heard != null ? { heard, soft: true } : null), timeoutMs);
     });
   }
   /** 归一化比较：说出来的话与目标文本的相似度 0~1 */
@@ -605,7 +664,7 @@ const Snd = (() => {
     startNoiseLoop, stopNoiseLoop, setNoiseLevel, noiseState,
     speak, stopSpeak,
     startMic, stopMic, onFrame, mic,
-    recognizeOnce, textSimilar,
+    canRecognizeLocally, recognizeOnce, textSimilar,
     createSoftOnset, createVolGlide, createHoldJudge, createVolumeGrade,
     animalNames: Object.keys(sounds),
   };

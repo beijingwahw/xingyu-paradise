@@ -323,7 +323,7 @@ Views.words = (() => {
     const first = !learned.includes(it.w);
     const saidList = Store.data.module.words.saidWords || [];
     const said = saidList.includes(it.w);
-    const canRecognize = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+    const canRecognize = Snd.canRecognizeLocally();
     const m = UI.modal({
       body: `
         <div class="item-detail">

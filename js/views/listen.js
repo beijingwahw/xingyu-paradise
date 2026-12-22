@@ -4,7 +4,7 @@
  * 察知：有没有声音 → 分辨：高/低、大/小、长/短
  * 识别：是谁的声音、听声数数 → 理解：听指令做一做
  * 另含「林氏六音每日听检」（Ling Six-Sound Test）：
- * 佩戴助听器/人工耳蜗儿童每天必做的听能检测。
+ * 本应用为六音点选练习，不用于评估听力或设备状态。
  * ============================================================ */
 
 window.Views = window.Views || {};
@@ -784,7 +784,7 @@ Views.listen = (() => {
           <div class="ling-icon">📋</div>
           <div class="ling-info">
             <div class="ling-name">每日听检 · 林氏六音</div>
-            <div class="ling-desc">m / u / a / i / s / sh —— 每天一分钟，守护小耳朵</div>
+            <div class="ling-desc">m / u / a / i / s / sh · 听一听，选一个音</div>
           </div>
         </div>
         <div class="ling-status">${lt ? `✅ 今日 ${lt.score}/${lt.total}` : '🔔 今日未做'}</div>
@@ -1013,7 +1013,7 @@ Views.listen = (() => {
             </button>`).join('')}
         </div>
         <div class="feedback" id="fb"></div>
-        <div class="muted small ling-tip">👨‍👩‍👧 家长注意：真实的听检规范是<b>在孩子侧后方随机发音</b>，孩子举手或复述。这里用音箱播放代替，如连续两次 s / sh 听不出，建议调机时告知听力师。</div>
+        <div class="muted small ling-tip">本练习只记录点选是否与播放音一致，不能判断听力或设备状态。</div>
       </div>`;
 
     const doPlay = () => Snd.ling(target.key);
@@ -1047,27 +1047,16 @@ Views.listen = (() => {
     const stars = score >= 6 ? 3 : score >= 5 ? 2 : 1;
     Store.addStars(stars, 'listen');
 
-    let advice = '全对！小耳朵状态很好，继续保持 👍';
-    const hi = s.missed.filter(k => k === 's' || k === 'sh');
-    const lo = s.missed.filter(k => k === 'm' || k === 'u');
-    if (s.missed.length) {
-      const parts = [];
-      if (hi.length) parts.push(`高频音（${hi.join(' / ')}）听不清，可能与高频听力有关，<b>建议调机时告诉听力师</b>`);
-      if (lo.length) parts.push(`低频音（${lo.join(' / ')}）听不清，请先检查设备电量与佩戴是否到位`);
-      if (!hi.length && !lo.length) parts.push('多听几遍这几个音，明天再试试');
-      advice = parts.join('；') + '。';
-    }
-
     root.innerHTML = `
       <div class="panel center-panel">
         <div class="big-emoji">📋</div>
-        <h2>今日听检完成！</h2>
-        <div class="sum-score">听对 <b>${score}</b> / ${s.order.length} 个音</div>
+        <h2>六音点选练习完成！</h2>
+        <div class="sum-score">${s.order.length} 个播放音中，有 <b>${score}</b> 个与点选一致</div>
         <div class="stars-line">${'⭐'.repeat(stars)}</div>
-        ${s.missed.length ? `<div class="missed-line">没听出来的音：${s.missed.map(k => { const x = lingByKey(k); return x ? `${x.key} ${x.cn}` : k; }).join('、')}</div>` : ''}
-        <div class="ling-advice">💡 ${advice}</div>
+        ${s.missed.length ? `<div class="missed-line">与点选不一致的播放音：${s.missed.map(k => { const x = lingByKey(k); return x ? `${x.key} ${x.cn}` : k; }).join('、')}</div>` : ''}
+        <div class="ling-advice">这是本次点选记录，不是听力或设备评估。</div>
         <div class="result-btns">
-          <button class="btn btn-ghost" id="again">再测一次</button>
+          <button class="btn btn-ghost" id="again">再练一次</button>
           <button class="btn btn-primary" id="back">完成 ✅</button>
         </div>
       </div>`;

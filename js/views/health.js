@@ -98,28 +98,29 @@ Views.health = (() => {
     });
   }
 
-  /* ---------- 调机提醒卡（漏音趋势 → 给听力师的精确依据） ---------- */
+  /* ---------- 家庭听检观察卡（记录回应，供专业人员参考） ---------- */
   function fittingCardHtml() {
     const t = Store.lingMissTrend();
     if (!t.missCount.length) return '';
     const persistentSet = new Set(t.persistent);
     const top = t.missCount.slice(0, 3);
-    const needVisit = t.persistent.length > 0 || t.missCount[0][1] >= 5;
+    const showFollowUp = t.persistent.length > 0 || t.missCount[0][1] >= 5;
     return `
-      <div class="panel mini-panel fitting-card ${needVisit ? 'warn' : ''}">
-        <div class="fc-title">🔧 调机提醒卡（给听力师）</div>
-        <div class="muted small">近 30 天共听检 ${t.checkDays} 天，漏听统计：</div>
+      <div class="panel mini-panel fitting-card ${showFollowUp ? 'warn' : ''}">
+        <div class="fc-title">📋 家庭听检观察卡</div>
+        <div class="muted small">近 30 天共听检 ${t.checkDays} 天，点选与播放音不一致的次数：</div>
         <div class="fc-rows">
           ${top.map(([m, c]) => `
             <div class="fc-row ${persistentSet.has(m) ? 'bad' : ''}">
-              <span class="fc-sound">${m}</span>
-              <span>漏听 <b>${c}</b> 次${persistentSet.has(m) ? ' · ⚠️ 最近 5 次听检连续漏听' : ''}</span>
+              <span class="fc-sound">${escapeHtml(m)}</span>
+              <span><b>${c}</b> 次与点选不一致${persistentSet.has(m) ? ' · 最近 5 次均出现' : ''}</span>
             </div>`).join('')}
         </div>
-        ${needVisit
-          ? '<div class="fc-warn">⚠️ 存在持续漏听音，建议<b>尽快预约调机</b>，并携带本卡与听检趋势图给听力师参考</div>'
-          : '<div class="muted small">暂无持续漏听，定期随访即可</div>'}
-        <button class="btn btn-ghost btn-sm" id="print-fitting" style="margin-top:8px">🖨 打印调机提醒卡</button>
+        ${showFollowUp
+          ? '<div class="fc-warn">有些播放音多次与点选不一致。如有疑问，可与听力专业人员讨论这份记录。</div>'
+          : ''}
+        <p class="muted small">家庭记录不能用于诊断，也不能据此判断设备状态。</p>
+        <button class="btn btn-ghost btn-sm" id="print-fitting" style="margin-top:8px">🖨 打印听检观察卡</button>
       </div>`;
   }
   function printFittingCard() {
@@ -127,17 +128,17 @@ Views.health = (() => {
     const w = window.open('', '_blank', 'width=700,height=800');
     if (!w) { UI.toast('弹窗被拦截，请改用周报打印', '⚠️'); return; }
     const rows = t.missCount.map(([m, c]) =>
-      `<tr><td style="padding:6px 14px;font-weight:bold">${m}</td><td style="padding:6px 14px">${c} 次${t.persistent.includes(m) ? '（最近 5 次听检连续漏听 ⚠️）' : ''}</td></tr>`).join('');
+      `<tr><td style="padding:6px 14px;font-weight:bold">${escapeHtml(m)}</td><td style="padding:6px 14px">${c} 次与点选不一致${t.persistent.includes(m) ? '（最近 5 次均出现）' : ''}</td></tr>`).join('');
     w.document.write(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
-      <title>星语乐园 · 调机提醒卡</title>
+      <title>星语乐园 · 家庭听检观察卡</title>
       <style>body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;padding:32px;color:#333}
       table{border-collapse:collapse;margin:14px 0}td{border:1px solid #999}
       .warn{color:#C43B52;font-weight:bold}</style></head><body>
-      <h2 style="text-align:center">🔧 星语乐园 · 调机提醒卡</h2>
+      <h2 style="text-align:center">📋 星语乐园 · 家庭听检观察卡</h2>
       <p>儿童：${escapeHtml(Store.profileName())} · 打印日期：${Store.todayKey()} · 近 30 天听检 ${t.checkDays} 天</p>
-      <table>${rows || '<tr><td>无漏听记录</td></tr>'}</table>
-      ${t.persistent.length ? `<p class="warn">⚠️ 「${t.persistent.join('、')}」最近 5 次听检连续漏听，建议调机时重点核查对应频段。</p>` : ''}
-      <p style="color:#888;font-size:13px">本卡由家庭听检记录自动生成，供听力师参考（林氏六音 m/u/a/i/s/sh）。</p>
+      <table>${rows || '<tr><td>没有点选不一致的条目</td></tr>'}</table>
+      ${t.persistent.length ? `<p class="warn">最近 5 次家庭听检中，「${escapeHtml(t.persistent.join('、'))}」的播放音都与点选不一致。如有疑问，可与听力专业人员讨论这份记录。</p>` : ''}
+      <p style="color:#888;font-size:13px">本卡仅整理家庭听检记录，供听力专业人员参考，不用于诊断或判断设备状态。</p>
       </body></html>`);
     w.document.close();
     w.focus();
@@ -153,8 +154,43 @@ Views.health = (() => {
     { v: 5, e: '😀' }, { v: 4, e: '🙂' }, { v: 3, e: '😐' }, { v: 2, e: '😣' }, { v: 1, e: '😢' },
   ];
 
+  const PRACTICE_LABELS = new Map([
+    ['ling', '每日听检'], ['game', '听辨游戏'], ['say', '发音跟读'],
+    ['word', '学词'], ['sign', '学手语'], ['mpt', '长音挑战'],
+  ]);
+
+  function practiceRecordsHTML(daily, now = new Date()) {
+    const snapshots = [];
+    for (let ago = 0; ago < 7; ago++) {
+      const day = new Date(now);
+      day.setDate(now.getDate() - ago);
+      const date = Store.dateKey(day);
+      const data = daily[date];
+      const entries = data && Array.isArray(data.trace) ? data.trace : [];
+      for (const [index, entry] of entries.entries()) {
+        if (!entry || !PRACTICE_LABELS.has(entry.k) || !Number.isFinite(entry.t)) continue;
+        const at = new Date(entry.t);
+        if (!Number.isFinite(at.getTime())) continue;
+        snapshots.push({ date, at, ago, entry, index });
+      }
+    }
+    // 同一毫秒写入的记录，按原日志的追加顺序，最新条目优先。
+    snapshots.sort((a, b) => b.date.localeCompare(a.date) || b.at - a.at || b.index - a.index);
+    return snapshots.slice(0, 8).map(({ date, at, ago, entry }) => {
+      const hour = String(at.getHours()).padStart(2, '0');
+      const minute = String(at.getMinutes()).padStart(2, '0');
+      const dayLabel = ago === 0 ? '今天' : ago === 1 ? '昨天' : date;
+      return `<li class="practice-record-row">
+        <time datetime="${at.toISOString()}">${dayLabel} ${hour}:${minute}</time>
+        <span><strong>${PRACTICE_LABELS.get(entry.k)}</strong>
+          ${typeof entry.d === 'string' && entry.d ? ' · ' + escapeHtml(entry.d) : ''}</span>
+      </li>`;
+    }).join('');
+  }
+
   function render(root) {
     const d = Store.data;
+    const practiceRows = practiceRecordsHTML(d.daily);
     const today = d.daily[Store.todayKey()] || { stars: 0, sec: {} };
     const totalTodaySec = MODULE_META.reduce((s, m) => s + (today.sec[m.id] || 0), 0);
     const lt = Store.lingToday();
@@ -235,7 +271,7 @@ Views.health = (() => {
         const rec = d.module.ling.history[k];
         if (!rec) continue;
         const mark = rec.score >= rec.total ? '✅' : rec.score >= rec.total - 1 ? '🟡' : '🔴';
-        rows.push(`<div class="plan-row"><span>${mark}</span><span class="plan-text">${i === 0 ? '今天' : (dt.getMonth() + 1) + '/' + dt.getDate()} 听对 ${rec.score}/${rec.total}</span>${rec.missed && rec.missed.length ? `<span class="muted small">漏：${rec.missed.join('、')}</span>` : '<span class="muted small">全对</span>'}</div>`);
+        rows.push(`<div class="plan-row"><span>${mark}</span><span class="plan-text">${i === 0 ? '今天' : (dt.getMonth() + 1) + '/' + dt.getDate()} 点选一致 ${rec.score}/${rec.total}</span>${rec.missed && rec.missed.length ? `<span class="muted small">播放音不一致：${escapeHtml(rec.missed.join('、'))}</span>` : '<span class="muted small">全对</span>'}</div>`);
       }
       return rows.join('');
     })();
@@ -287,6 +323,11 @@ Views.health = (() => {
         💾 训练数据只保存在这台设备上，建议<b>每周导出备份</b>一次（页面底部"数据管理"），
         换设备或清浏览器缓存前一定要先导出！
       </div>` : ''}
+      <section class="panel mini-panel practice-records" aria-labelledby="practice-records-title">
+        <h2 id="practice-records-title" tabindex="-1">最近练习记录</h2>
+        <p>当前档案 · 近 7 天内最近 8 条。仅记录练习，不用于诊断或评估。</p>
+        ${practiceRows ? `<ul class="practice-record-list">${practiceRows}</ul>` : '<p>近 7 天还没有练习记录。</p>'}
+      </section>
       <div class="stat-row">
         <div class="stat-chip"><span class="stat-num">${today.stars}</span><span class="stat-label">今日星星</span></div>
         <div class="stat-chip"><span class="stat-num">${fmtMin(totalTodaySec)}</span><span class="stat-label">今日训练</span></div>
@@ -310,7 +351,7 @@ Views.health = (() => {
         ${lingRows || '<div class="muted small">还没有听检记录，做第一次听检吧！</div>'}
         <div class="muted small" style="margin-top:8px">连续听检 <b>${Store.lingStreak()}</b> 天</div>
         <canvas id="ling-chart" width="640" height="150" style="width:100%;margin-top:10px"></canvas>
-        <div class="muted small" style="margin-top:6px">📈 近 14 天听检得分（调机时可给听力师看趋势）</div>
+        <div class="muted small" style="margin-top:6px">📈 近 14 天家庭听检记录（供听力专业人员参考）</div>
       </div>
 
       ${fittingCardHtml()}
@@ -721,6 +762,7 @@ Views.health = (() => {
   }
 
   /* ---------- 康复周报 ---------- */
+  const AAC_READOUT_SCOPE = '不含安静点卡或大字展示';
   function buildWeeklyReport() {
     const d = Store.data;
     const days = [];
@@ -737,9 +779,9 @@ Views.health = (() => {
 
     const advice = [];
     if (lingDays.length < 7) advice.push('每日听检还未坚持满 7 天（本周 ' + lingDays.length + ' 天），建议每天起床后固定时间做一次');
-    if (missSorted.length) advice.push('本周最常漏听的音是「' + missSorted.slice(0, 2).map(x => x[0] + '（' + x[1] + '次）').join('、') + '」，若持续漏听建议调机时告知听力师');
+    if (missSorted.length) advice.push('本周较常与点选不一致的播放音：' + missSorted.slice(0, 2).map(x => x[0] + '（' + x[1] + '次）').join('、'));
     const lingTrend = Store.lingMissTrend();
-    if (lingTrend.persistent.length) advice.push('⚠️「' + lingTrend.persistent.join('、') + '」最近 5 次听检连续漏听——建议尽快调机，并打印健康小屋的「调机提醒卡」带给听力师');
+    if (lingTrend.persistent.length) advice.push('最近 5 次家庭听检中，「' + lingTrend.persistent.join('、') + '」的播放音都与点选不一致。如有疑问，可把「家庭听检观察卡」带给听力专业人员。');
     const weak = Store.speakWeakKeys();
     if (weak.length) advice.push('有 ' + weak.length + ' 个发音练习未达到 2 星，可在"我会说话-重点练习"中巩固');
     if (modMin('speak') < 10) advice.push('本周发音跟读不足 10 分钟，构音训练建议每天 5~10 分钟、多次短时');
@@ -765,7 +807,7 @@ Views.health = (() => {
           const r = d.module.ling.history[x.k];
           return r ? r.score + '/' + r.total : '未做';
         }).join('、') : ''));
-    if (missSorted.length) L.push('■ 漏听统计：' + missSorted.map(x => x[0] + '×' + x[1]).join('、'));
+    if (missSorted.length) L.push('■ 点选不一致的播放音：' + missSorted.map(x => x[0] + '×' + x[1]).join('、'));
     const GAME_NAMES = { detect: '有没有声音', high: '高还是低', loud: '大还是小', len: '长还是短', where: '声音在哪边', first: '首音辨听', pair: '最小对立对', animal: '是谁的声音', count: '听声数数', follow: '听指令', memory: '听觉记忆', span: '记忆广度', odd: '哪个不是一类', riddle: '听谜语', closure: '听觉闭合', keyword: '关键词捕捉' };
     const gEntries = Object.entries(d.module.listen.games || {});
     const gText = gEntries.length
@@ -853,13 +895,13 @@ Views.health = (() => {
       const freqTop = Object.entries(aac.freq || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
       L.push('■ 手语与沟通：手语已学 ' + learnedN + '/' + signTotal + ' 个（' + Math.round(learnedN / signTotal * 100) + '%）'
         + '；剧场演出 ' + (sg.dramas || 0) + ' 场；你比我猜猜对 ' + (sg.guess || 0) + ' 次');
-      L.push('■ AAC 辅助沟通：点卡表达累计 ' + (aac.used || 0) + ' 次'
-        + (freqTop.length ? '；高频表达 Top5：' + freqTop.map(([w, n]) => w + '×' + n).join('、') : '；还没有高频表达记录'));
+      L.push('■ AAC 辅助沟通：点卡朗读记录累计 ' + (aac.used || 0) + ' 次（本档案；' + AAC_READOUT_SCOPE + '）'
+        + (freqTop.length ? '；高频朗读词句 Top5：' + freqTop.map(([w, n]) => w + '×' + n).join('、') : '；暂无高频朗读记录'));
       if (!learnedN) advice.push('手语还没有学习记录：从「问候」分类开始，每天学 2~3 个，先会打招呼再见');
       else if (learnedN < 20) advice.push('手语已学 ' + learnedN + ' 个：保持每天 2~3 个新词，配合「你比我猜」亲子巩固');
       else if (!(sg.dramas || 0)) advice.push('手语词汇量不错：试试「情景剧场」把词串成完整对话演出');
       else if (!(sg.guess || 0)) advice.push('剧场演起来了：再玩「你比我猜」，让家人猜你比的手语');
-      if (!(aac.used || 0)) advice.push('AAC 沟通板还没用过：口语不顺时点卡片也能"说话"，先从「吃饭」「睡觉」高频页用起来');
+      if (!(aac.used || 0)) advice.push('需要表达时，可以在「我想说」的「吃饭」「睡觉」情景页点卡。');
     }
     const moodLine = days.map(x => {
       const mo = (d.daily[x.k] || {}).mood;
@@ -1046,7 +1088,7 @@ Views.health = (() => {
       y += 40;
     }
     /* 图表二：听检趋势（近 14 天） */
-    secTitle('📋 听检得分趋势（近 14 天）');
+    secTitle('📋 六音点选记录趋势（近 14 天）');
     const ly0 = y, lh = 130;
     ctx.strokeStyle = '#D9CBB0'; ctx.setLineDash([6, 5]);
     ctx.beginPath(); ctx.moveTo(26, ly0); ctx.lineTo(W - 26, ly0); ctx.stroke();
@@ -1168,9 +1210,20 @@ Views.health = (() => {
       ctx.fillText(`手语已学 ${learnedN}/${signTotal} 个 · 剧场演出 ${sg.dramas || 0} 场 · 你比我猜猜对 ${sg.guess || 0} 次`, 26, y + 16);
       y += 28;
       const freqTop = Object.entries(aac.freq || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
-      ctx.fillStyle = freqTop.length ? '#4A4034' : '#B9AB93';
-      ctx.fillText(`AAC 点卡表达累计 ${aac.used || 0} 次` + (freqTop.length ? ' · 高频：' + freqTop.map(([w, n]) => `${w}×${n}`).join('、') : ' · 还没有高频表达记录'), 26, y + 16);
-      y += 28;
+      ctx.fillText(`AAC 点卡朗读记录累计 ${aac.used || 0} 次（本档案；${AAC_READOUT_SCOPE}）`, 26, y + 16);
+      y += 24;
+      ctx.fillStyle = freqTop.length ? '#4A4034' : '#7A6A55';
+      const freqText = freqTop.length ? '高频朗读词句：' + freqTop.map(([w, n]) => `${w}×${n}`).join('、') : '暂无高频朗读记录';
+      let line = '';
+      for (const ch of freqText) {
+        if (ctx.measureText(line + ch).width > W - 54) {
+          ctx.fillText(line, 26, y + 16);
+          y += 22;
+          line = ch;
+        } else line += ch;
+      }
+      ctx.fillText(line, 26, y + 16);
+      y += 44;
     }
     /* 徽章墙：已解锁徽章图标阵列 */
     const won = Store.achievements.filter(a => d.achievements[a.id]);
