@@ -3,7 +3,7 @@
  * 安装时预缓存全部静态资源，之后 cache-first 离线可用。
  * ============================================================ */
 'use strict';
-const CACHE = 'xingyu-v129';
+const CACHE = 'xingyu-v130';
 const APP_CACHE = /^xingyu-v[0-9]+$/;
 const ASSETS = [
   './',

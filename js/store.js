@@ -8,6 +8,7 @@
 const STORE_BASE = 'xingyu.kangjian.v1';
 const PROFILE_REG_KEY = 'xingyu.profiles';      // 档案注册表 [{id, name}]
 const PROFILE_ACTIVE_KEY = 'xingyu.activeProfile';
+const PROFILE_RESTORE_REV_KEY = 'xingyu.restoreRevision';
 
 /* ---------- 多档案（一台设备多个孩子 / 特教老师） ----------
  * 每个档案独立一套训练数据；默认档案 p0 沿用历史存储键，老数据无缝兼容。 */
@@ -115,14 +116,24 @@ const Store = (() => {
     };
   }
 
+  let lastStoredRaw = null;
+  let lastStoredName = null;
+  let lastRestoreRevision = null;
   let data = load();
   let onStarsCb = null;      // (n, module) => void
   let onAchievementCb = null;// (achievements[]) => void
   let saveTimer = null;
+  let pendingEdit = false;
+  let skipSaveUntilReload = false;
+  let saveIssue = null;
+  let onSaveIssue = null;
 
   function load() {
     try {
       const raw = localStorage.getItem(storeKey());
+      lastStoredRaw = raw;
+      lastStoredName = registeredName();
+      lastRestoreRevision = localStorage.getItem(PROFILE_RESTORE_REV_KEY);
       if (!raw) return defaults();
       const d = JSON.parse(raw) || {};
       const base = defaults();
@@ -151,13 +162,73 @@ const Store = (() => {
     }
   }
 
-  function saveLater() {
+  function clearPendingSave() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 120);
+    saveTimer = null;
+    pendingEdit = false;
   }
-  function saveNow() {
+  function saveLater(isEdit = true) {
+    if (skipSaveUntilReload) return;
+    pendingEdit ||= isEdit;
     clearTimeout(saveTimer);
-    try { localStorage.setItem(storeKey(), JSON.stringify(data)); } catch (e) { /* 存储满时静默 */ }
+    saveTimer = setTimeout(flushPendingSave, 120);
+  }
+  function registeredName() {
+    return ProfileMgr.list().find(p => p && p.id === activeId)?.name ?? null;
+  }
+  function persistProfile(next) {
+    try {
+      // 只比较当前档案：别页增删不相关的档案不算冲突。
+      if (localStorage.getItem(storeKey()) !== lastStoredRaw || registeredName() !== lastStoredName
+        || localStorage.getItem(PROFILE_RESTORE_REV_KEY) !== lastRestoreRevision) return 'stale';
+      const raw = JSON.stringify(next);
+      localStorage.setItem(storeKey(), raw);
+      lastStoredRaw = raw;
+      lastStoredName = registeredName();
+      return 'saved';
+    } catch (e) { return 'failed'; }
+  }
+  function setSaveIssue(issue) {
+    if (saveIssue === issue) return;
+    saveIssue = issue;
+    if (onSaveIssue) onSaveIssue(issue);
+  }
+  function saveNow(isEdit = true) {
+    const retryEdit = pendingEdit || isEdit;
+    clearPendingSave();
+    if (skipSaveUntilReload) return 'blocked';
+    // 已确认过期的页面只保留草稿，即使后续磁盘内容恰好又相同也不自动重放。
+    if (saveIssue === 'stale') { pendingEdit = true; return 'stale'; }
+    const result = persistProfile(data);
+    if (result === 'saved') setSaveIssue(null);
+    else if (retryEdit) {
+      pendingEdit = true;
+      setSaveIssue(result);
+    }
+    return result;
+  }
+  function flushPendingSave() {
+    if (saveTimer !== null || pendingEdit) return saveNow(pendingEdit);
+    return 'idle';
+  }
+  function canLeaveProfile() {
+    flushPendingSave();
+    return !pendingEdit && !skipSaveUntilReload;
+  }
+  function replaceCurrentData(next) {
+    if (!canLeaveProfile()) return 'unsaved';
+    const result = persistProfile(next);
+    if (result === 'saved') data = next;
+    return result;
+  }
+  function exportUnsavedDraft() {
+    if (!pendingEdit || !saveIssue) return null;
+    // 用现有备份格式，取回时可按“导入为新档案”保留两份。
+    return {
+      type: 'xingyu-full-backup', version: 1, exportedAt: todayKey(), activeId,
+      registry: [{ id: activeId, name: lastStoredName || '本页草稿' }],
+      profiles: { [activeId]: data },
+    };
   }
 
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
@@ -452,7 +523,7 @@ const Store = (() => {
   }
 
   /* ---------- 数据导出时间 ---------- */
-  function markExported() { data.settings.lastExport = todayKey(); saveLater(); }
+  function markExported() { data.settings.lastExport = todayKey(); saveLater(false); }
   function needExportRemind() {
     const last = data.settings.lastExport;
     if (!last) return Object.keys(data.daily).length >= 3; // 用了 3 天以上从未导出
@@ -512,7 +583,15 @@ const Store = (() => {
       speakDone: data.module.speak.doneItems.length,
       stars: data.lifetimeStars,
     };
-    saveLater();
+    saveLater(false);
+  }
+
+  function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+  function isProfilePayload(value) {
+    // 旧版可以没有版本号、设置或新模块，但记录容器必须是对象。
+    return isRecord(value) && isRecord(value.module) && isRecord(value.daily);
   }
 
   /* ---------- 多档案全量备份（换设备不丢任何一个孩子） ---------- */
@@ -534,63 +613,117 @@ const Store = (() => {
   /**
    * 恢复全量备份。
    * mode='all'：整包恢复（覆盖本机注册表与全部档案数据，并清掉备份里没有的旧档案）
-   * mode='one'：只恢复 targetId 一个档案（本机无此档案时按备份里的名字新建，id 冲突则沿用）
+   * mode='one'：把备份中的 targetId 恢复为本机新副本，返回新档案信息，绝不沿用源 id
    */
   function importFullBackup(obj, mode, targetId) {
-    if (!obj || obj.type !== 'xingyu-full-backup' || !Array.isArray(obj.registry)) return false;
+    if (!isRecord(obj) || obj.type !== 'xingyu-full-backup'
+      || !Array.isArray(obj.registry) || !isRecord(obj.profiles)) return false;
     if (mode === 'one') {
-      const src = obj.profiles && obj.profiles[targetId];
-      if (!src) return false;
+      const srcMeta = obj.registry.find(p => p && p.id === targetId);
+      const src = Object.prototype.hasOwnProperty.call(obj.profiles, targetId)
+        ? obj.profiles[targetId] : null;
+      if (!srcMeta || !isProfilePayload(src)) return false;
+
       const reg = ProfileMgr.list();
-      let id = targetId;
-      if (!reg.some(p => p.id === targetId)) {
-        const srcMeta = obj.registry.find(p => p.id === targetId);
-        if (!srcMeta) return false;
-        id = 'p' + Date.now();
-        reg.push({ id, name: srcMeta.name });
-        ProfileMgr.saveReg(reg);
-      }
-      try { localStorage.setItem(ProfileMgr.keyOf(id), JSON.stringify(src)); } catch (e) { return false; }
-      return true;
-    }
-    try {
-      const oldReg = ProfileMgr.list();   // 先记下旧档案，覆盖注册表后用于清理残留数据
-      ProfileMgr.saveReg(obj.registry);
-      obj.registry.forEach(p => {
-        const d = obj.profiles && obj.profiles[p.id];
-        if (d) localStorage.setItem(ProfileMgr.keyOf(p.id), JSON.stringify(d));
-      });
-      oldReg.forEach(p => {
-        if (!obj.registry.some(x => x.id === p.id)) {
-          try { localStorage.removeItem(ProfileMgr.keyOf(p.id)); } catch (e) {}
+      const sourceName = String(srcMeta.name || '小朋友').trim() || '小朋友';
+      const copyName = n => {
+        const suffix = '副本' + (n === 1 ? '' : n);
+        let stem = '';
+        for (const ch of sourceName) {
+          if ((stem + ch + suffix).length > 8) break;
+          stem += ch;
         }
+        return stem + suffix;
+      };
+      let name = copyName(1);
+      for (let n = 2; reg.some(p => p.name === name); n++) name = copyName(n);
+
+      let writtenKey;
+      try {
+        const prefix = 'p' + Date.now();
+        let id = prefix;
+        for (let n = 2; id === targetId || reg.some(p => p.id === id)
+          || localStorage.getItem(ProfileMgr.keyOf(id)) !== null; n++) id = prefix + '-' + n;
+        const key = ProfileMgr.keyOf(id);
+        const copy = { ...src, settings: { ...src.settings, name } };
+        localStorage.setItem(key, JSON.stringify(copy));
+        writtenKey = key;
+        // 数据写入成功后才登记；登记失败时清掉未登记的副本。
+        localStorage.setItem(PROFILE_REG_KEY, JSON.stringify([...reg, { id, name }]));
+        return { id, name };
+      } catch (e) {
+        if (writtenKey) { try { localStorage.removeItem(writtenKey); } catch (e) {} }
+        return false;
+      }
+    }
+    if (!obj.registry.length || !canLeaveProfile()) return false;
+    const ids = new Set();
+    const updates = new Map();
+    const written = [];
+    const put = (key, value) => value === null
+      ? localStorage.removeItem(key) : localStorage.setItem(key, value);
+    try {
+      // 应用备份会用 null 表示合法空档案；缺键不是空档案，必须在写入前拒绝。
+      for (const p of obj.registry) {
+        if (!isRecord(p) || typeof p.id !== 'string' || !p.id.trim()
+          || typeof p.name !== 'string' || ids.has(p.id)
+          || !Object.prototype.hasOwnProperty.call(obj.profiles, p.id)) return false;
+        const value = obj.profiles[p.id];
+        if (value !== null && !isProfilePayload(value)) return false;
+        ids.add(p.id);
+        updates.set(ProfileMgr.keyOf(p.id), value === null ? null : JSON.stringify(value));
+      }
+      const restoredId = ids.has(obj.activeId) ? obj.activeId : obj.registry[0].id;
+      updates.set(PROFILE_REG_KEY, JSON.stringify(obj.registry));
+      updates.set(PROFILE_ACTIVE_KEY, restoredId);
+      // 整包可能换回相同字节；仍须让先前打开的页面识别这次替换。
+      const revision = Number(localStorage.getItem(PROFILE_RESTORE_REV_KEY));
+      updates.set(PROFILE_RESTORE_REV_KEY, String(Number.isSafeInteger(revision) && revision >= 0 && revision < Number.MAX_SAFE_INTEGER ? revision + 1 : 1));
+      ProfileMgr.list().forEach(p => {
+        if (!ids.has(p.id)) updates.set(ProfileMgr.keyOf(p.id), null);
       });
-    } catch (e) { return false; }
+
+      // 先读取本轮涉及的键，只回滚已经成功写入且确实改变过的键。
+      const previous = new Map([...updates.keys()].map(key => [key, localStorage.getItem(key)]));
+      for (const [key, value] of updates) {
+        const oldValue = previous.get(key);
+        if (value === oldValue) continue;
+        put(key, value);
+        written.push([key, oldValue]);
+      }
+    } catch (e) {
+      for (const [key, oldValue] of written.reverse()) {
+        try { put(key, oldValue); } catch (rollbackError) {}
+      }
+      return false;
+    }
+    // 刷新前仍是旧页面内存，延迟保存与 beforeunload 都不得写回旧档案。
+    skipSaveUntilReload = true;
+    clearPendingSave();
     return true;
   }
 
   /* ---------- 数据导入 ---------- */
   function importData(obj) {
-    if (!obj || typeof obj !== 'object' || !obj.module || !obj.daily) return false;
+    if (!isProfilePayload(obj)) return 'invalid';
     const base = defaults();
     const mod = {};
     for (const k of Object.keys(base.module)) {
       mod[k] = Object.assign({}, base.module[k], obj.module[k] || {});
     }
-    data = Object.assign(base, obj, {
+    const next = Object.assign(base, obj, {
       settings: Object.assign(base.settings, obj.settings || {}),
       module: mod,
     });
     // 兼容旧导出文件：噪声开关（布尔）→ 档位（数字）
-    if (typeof data.settings.noise === 'boolean') data.settings.noise = data.settings.noise ? 2 : 0;
-    if (typeof data.settings.noise !== 'number' || data.settings.noise < 0 || data.settings.noise > 3) data.settings.noise = 0;
-    saveNow();
-    return true;
+    if (typeof next.settings.noise === 'boolean') next.settings.noise = next.settings.noise ? 2 : 0;
+    if (typeof next.settings.noise !== 'number' || next.settings.noise < 0 || next.settings.noise > 3) next.settings.noise = 0;
+    return replaceCurrentData(next);
   }
 
   /* ---------- 导出 / 重置 ---------- */
   function exportText() { return JSON.stringify(data, null, 2); }
-  function resetAll() { data = defaults(); saveLater(); }
+  function resetAll() { return replaceCurrentData(defaults()); }
 
   /* ---------- 装扮商店 ---------- */
   const DRESS_ITEMS = [
@@ -783,6 +916,7 @@ const Store = (() => {
     return p ? p.name : '小朋友';
   }
   function createProfile(name) {
+    if (!canLeaveProfile()) return null;
     const nm = String(name || '').trim().slice(0, 8) || '小朋友';
     let id = 'p' + Date.now() + Math.floor(Math.random() * 1000);   // 随机后缀防同毫秒撞 id
     while (ProfileMgr.list().some(p => p.id === id)) id = 'p' + Date.now() + Math.floor(Math.random() * 1000);
@@ -792,18 +926,19 @@ const Store = (() => {
     return id;
   }
   function switchProfile(id) {
-    if (id === activeId || !ProfileMgr.list().some(p => p.id === id)) return false;
-    saveNow();
+    if (id === activeId || !ProfileMgr.list().some(p => p.id === id) || !canLeaveProfile()) return false;
     localStorage.setItem(PROFILE_ACTIVE_KEY, id);
     location.reload();
     return true;
   }
   function removeProfile(id) {
     const arr = ProfileMgr.list();
-    if (arr.length <= 1 || !arr.some(p => p.id === id)) return false;
+    if (arr.length <= 1 || !arr.some(p => p.id === id) || (id === activeId && !canLeaveProfile())) return false;
     try { localStorage.removeItem(ProfileMgr.keyOf(id)); } catch (e) {}
     ProfileMgr.saveReg(arr.filter(p => p.id !== id));
     if (id === activeId) {
+      skipSaveUntilReload = true;
+      clearPendingSave();
       localStorage.setItem(PROFILE_ACTIVE_KEY, arr.filter(p => p.id !== id)[0].id);
       location.reload();
     }
@@ -938,10 +1073,20 @@ const Store = (() => {
     careTick, careSetCycle, careDue,
     setSpanBest, addDialogue, addShadowWin, addPrint, addMatchResult, getMatchLevel,
     save: saveNow,
-    saveNow,
+    saveNow, flushPendingSave, exportUnsavedDraft,
+    get saveIssue() { return saveIssue; },
+    hasUnsavedEdits: () => pendingEdit,
+    onSaveIssue(cb) { onSaveIssue = cb; },
     onStars(cb) { onStarsCb = cb; },
     onAchievement(cb) { onAchievementCb = cb; },
   };
 })();
 
-window.addEventListener('beforeunload', () => Store.saveNow());
+window.addEventListener('beforeunload', e => {
+  Store.flushPendingSave();
+  if (Store.hasUnsavedEdits()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+window.addEventListener('pagehide', () => Store.flushPendingSave());

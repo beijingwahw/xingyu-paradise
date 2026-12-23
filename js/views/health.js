@@ -498,22 +498,23 @@ Views.health = (() => {
 
       ${UI.sectionTitle('📄', '康复周报')}
       <div class="panel mini-panel">
-        <div class="muted small" style="margin-bottom:8px">一键生成最近 7 天的康复总结，可复制或下载后发给康复老师</div>
+        <div class="muted small" style="margin-bottom:8px">生成最近 7 天的训练摘要，${REPORT_PRIVACY_NOTE}。可复制、下载或打印。</div>
         <button class="btn btn-primary" id="btn-report">📝 生成周报</button>
       </div>
 
       ${UI.sectionTitle('⚙️', '数据管理')}
       <div class="panel mini-panel data-panel">
-        <button class="btn btn-ghost" id="btn-export">📤 导出训练记录</button>
-        <button class="btn btn-ghost" id="btn-export-all">📦 备份全部档案</button>
-        <button class="btn btn-ghost" id="btn-import">📥 导入训练记录</button>
+        <p id="backup-privacy-note" class="muted small" style="flex-basis:100%;margin:0">JSON 用于备份和恢复，可能包含姓名、日记和沟通原句。要分享训练摘要，请用上方「康复周报」。</p>
+        <button class="btn btn-ghost" id="btn-export" aria-describedby="backup-privacy-note">📤 下载本档案 JSON</button>
+        <button class="btn btn-ghost" id="btn-export-all" aria-describedby="backup-privacy-note">📦 备份全部档案 JSON</button>
+        <button class="btn btn-ghost" id="btn-import">📥 导入 JSON 备份</button>
         <input type="file" id="import-file" accept=".json,application/json" style="display:none">
         <button class="btn btn-danger-ghost" id="btn-reset">🗑 清空全部数据</button>
       </div>
 
       <div class="footer-note">
         ⚕️ 本软件为家庭康复<b>辅助</b>工具，不能替代专业言语康复治疗。<br>
-        数据仅保存在本机浏览器中，导出后可交给康复老师参考。
+        记录保存在本机浏览器。分享前请确认接收人；JSON 导出和备份可能包含个人记录，请妥善保管。
       </div>`;
 
     drawWeekChart(root.querySelector('#week-chart'));
@@ -644,85 +645,134 @@ Views.health = (() => {
       }));
     root.querySelector('#note-save').addEventListener('click', () => {
       Store.setNote(root.querySelector('#note-input').value);
-      UI.toast('日记已保存', '📔');
+      if (Store.flushPendingSave() === 'saved') UI.toast('日记已保存', '📔');
+      else if (Store.hasUnsavedEdits()) {
+        const status = document.getElementById('profile-save-status');
+        status?.focus({ preventScroll: true });
+        status?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        UI.toast('日记未保存，可下载本页草稿', '⚠️');
+      }
+      else UI.toast('日记未保存；当前档案正在刷新', '⚠️');
     });
 
     /* 康复周报 */
-    root.querySelector('#btn-report').addEventListener('click', () => {
+    const reportTrigger = root.querySelector('#btn-report');
+    reportTrigger.addEventListener('click', () => {
       const text = buildWeeklyReport();
-      UI.modal({
+      const app = document.getElementById('app');
+      const wasInert = app.hasAttribute('inert');
+      const { root: overlay, close } = UI.modal({
         title: '📄 康复周报（最近 7 天）',
-        body: `<div class="report-box"></div>`,
+        body: '<div class="report-box" role="region" aria-label="周报摘要" tabindex="0"></div>',
         actions: [
-          { label: '复制文字', onClick: close => {
-            copyText(text).then(ok => UI.toast(ok ? '已复制，可粘贴发给老师' : '复制失败，请手动选择文字', ok ? '📋' : '⚠️'));
+          { label: '复制文字', onClick: () => {
+            copyText(text).then(ok => UI.toast(ok ? '已复制周报摘要' : '复制失败，请手动选择文字', ok ? '📋' : '⚠️'));
           } },
-          { label: '🖼 存为图片', onClick: () => { exportReportImage(); } },
+          { label: '🖼 保存 PNG', onClick: saveReportImage },
+          { label: '📤 分享 PNG', onClick: shareReportImage },
           { label: '下载 .txt', onClick: () => downloadText('星语乐园-康复周报-' + Store.todayKey() + '.txt', text) },
           { label: '🖨 打印', onClick: () => printReport(text) },
           { label: '关闭', primary: true },
         ],
-      }).root.querySelector('.report-box').textContent = text;
+        onClose: () => {
+          window.removeEventListener('hashchange', close);
+          if (!wasInert) app.removeAttribute('inert');
+          if (reportTrigger.isConnected) reportTrigger.focus({ preventScroll: true });
+        },
+      });
+      const dialog = overlay.querySelector('.ui-modal');
+      const heading = dialog.querySelector('.ui-modal-title');
+      const content = dialog.querySelector('.report-box');
+      const actions = dialog.querySelectorAll('.ui-modal-actions button');
+      const last = actions[actions.length - 1];
+      content.textContent = text;
+      heading.id = 'weekly-report-title';
+      heading.tabIndex = -1;
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-labelledby', heading.id);
+      app.setAttribute('inert', '');
+      heading.focus({ preventScroll: true });
+      dialog.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+        if (e.key !== 'Tab') return;
+        const focused = document.activeElement;
+        if (focused === heading || (e.shiftKey && focused === content) || (!e.shiftKey && focused === last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : content).focus();
+        }
+      });
+      window.addEventListener('hashchange', close, { once: true });
     });
 
     /* 导入数据（需家长验证） */
     const fileInput = root.querySelector('#import-file');
-    root.querySelector('#btn-import').addEventListener('click', async () => {
-      const ok = await UI.parentGate();
+    const importButton = root.querySelector('#btn-import');
+    importButton.addEventListener('click', async () => {
+      const ok = await UI.parentGate(options => UI.keyboardModal(options, {
+        titleId: 'backup-gate-title', opener: importButton, cancelIndex: 0,
+      }));
       if (!ok) return;
       fileInput.click();
     });
     fileInput.addEventListener('change', () => {
       const f = fileInput.files && fileInput.files[0];
       if (!f) return;
+      fileInput.value = ''; // 取消后可以重新选择同一份备份。
       const reader = new FileReader();
       reader.onload = async () => {
         try {
           const obj = JSON.parse(reader.result);
           /* 全量备份包：选择恢复整个包或其中某个档案 */
           if (obj.type === 'xingyu-full-backup') {
-            const md = UI.modal({
-              title: '📦 恢复全部档案备份',
+            const md = UI.keyboardModal({
+              title: '📦 从全量备份恢复',
               body: `
-                <div class="muted small" style="margin-bottom:8px">这份备份包含 ${obj.registry.length} 个档案（${obj.exportedAt} 导出）。可以只恢复一个孩子，或整包覆盖本机：</div>
+                <div class="muted small" style="margin-bottom:8px">备份包含 ${obj.registry.length} 个档案（${escapeHtml(obj.exportedAt || '日期未知')}）。单个档案会导入为新副本，不会覆盖本机记录。整包覆盖需要单独确认。</div>
                 <div class="profile-list">
                   ${obj.registry.map(p => `
                     <div class="profile-row">
                       <span class="pr-name">👤 ${escapeHtml(p.name)}${p.id === obj.activeId ? '（导出时使用中）' : ''}</span>
-                      <button class="btn btn-sm btn-primary" data-restore="${p.id}">恢复此档案</button>
+                      <button class="btn btn-sm btn-primary" data-restore="${escapeHtml(p.id)}">导入为新档案</button>
                     </div>`).join('')}
                 </div>`,
               actions: [
                 { label: '整包恢复（覆盖全部）', onClick: async close => {
-                  const ok = await UI.confirmDialog('整包恢复', '本机现有的<b>全部档案与数据</b>都会被备份内容覆盖（包括其他孩子的记录），确定继续吗？', '覆盖恢复');
+                  const ok = await confirmRestore('整包恢复', '本机现有的<b>全部档案与数据</b>都会被备份内容覆盖（包括其他孩子的记录），确定继续吗？', '覆盖恢复', {
+                    titleId: 'backup-overwrite-title', opener: md.root.querySelector('.ui-modal-actions button'),
+                  });
                   if (!ok) return;
                   if (Store.importFullBackup(obj, 'all')) { close(); UI.toast('整包恢复成功，正在刷新…', '✅'); setTimeout(() => location.reload(), 800); }
-                  else UI.toast('恢复失败，备份文件可能损坏', '⚠️');
+                  else if (Store.hasUnsavedEdits()) UI.toast('本页改动未保存，请先下载草稿', '⚠️');
+                  else UI.toast('恢复失败，请检查备份文件和浏览器存储空间', '⚠️');
                 } },
                 { label: '取消', primary: true },
               ],
-            });
+            }, { titleId: 'backup-profile-list-title', opener: importButton, cancelIndex: 1 });
             md.root.querySelectorAll('[data-restore]').forEach(b =>
               b.addEventListener('click', () => {
                 const target = b.dataset.restore;
-                const wasActive = target === Store.profileId();
-                if (Store.importFullBackup(obj, 'one', target)) {
+                const imported = Store.importFullBackup(obj, 'one', target);
+                if (imported) {
                   md.close();
-                  if (wasActive) { UI.toast('当前档案已恢复，正在刷新…', '✅'); setTimeout(() => location.reload(), 800); }
-                  else UI.toast('已恢复到对应档案，可在「设置 → 儿童档案」切换查看', '📦');
-                } else UI.toast('恢复失败', '⚠️');
+                  UI.toast('已导入新档案「' + imported.name + '」，可在「设置 → 儿童档案」切换查看。', '📦');
+                } else UI.toast('导入失败，本机现有档案未更改。', '⚠️');
               }));
             return;
           }
           /* 普通单档案记录：沿用原流程 */
-          const ok = await UI.confirmDialog('导入训练记录', '导入会<b>覆盖</b>本机现有的全部训练数据，确定继续吗？', '覆盖导入');
+          const ok = await confirmRestore('导入本档案备份', `导入会<b>覆盖当前档案「${escapeHtml(Store.profileName())}」</b>的训练和观察记录，不会改动其他档案。确定继续吗？`, '覆盖导入', {
+            titleId: 'backup-single-overwrite-title', opener: importButton,
+          });
           if (!ok) return;
-          if (Store.importData(obj)) {
+          const result = Store.importData(obj);
+          if (result === 'saved') {
             UI.toast('导入成功，正在刷新…', '✅');
             setTimeout(() => location.reload(), 800);
-          } else {
-            UI.toast('文件格式不对，导入失败', '⚠️');
-          }
+          } else if (result === 'invalid') UI.toast('文件格式不对，导入失败', '⚠️');
+          else if (result === 'unsaved') UI.toast('本页改动未保存，请先下载草稿', '⚠️');
+          else if (result === 'stale') UI.toast('当前档案已在别页更新，未导入。请重新打开档案后再试', '⚠️');
+          else UI.toast('浏览器未能写入，未导入。请检查本机存储', '⚠️');
         } catch (e) {
           UI.toast('无法读取该文件', '⚠️');
         }
@@ -731,6 +781,8 @@ Views.health = (() => {
     });
 
     root.querySelector('#btn-export').addEventListener('click', () => {
+      Store.flushPendingSave();
+      if (Store.hasUnsavedEdits()) { UI.toast('请用上方按钮下载本页未保存的草稿', '⚠️'); return; }
       const blob = new Blob([Store.exportText()], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -751,17 +803,28 @@ Views.health = (() => {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
       Store.markExported();
-      UI.toast(`已备份全部 ${pack.registry.length} 个档案`, '📦');
+      UI.toast(Store.hasUnsavedEdits() ? '已备份本机记录，未保存的草稿请单独下载' : `已备份全部 ${pack.registry.length} 个档案`, '📦');
     });
     root.querySelector('#btn-reset').addEventListener('click', async () => {
       const gate = await UI.parentGate();
       if (!gate) return;
       const ok = await UI.confirmDialog('清空全部数据', '星星、记录、计划都会被删除，且无法恢复。确定要清空吗？', '清空');
-      if (ok) { Store.resetAll(); UI.toast('数据已清空', '🗑'); render(root); }
+      if (!ok) return;
+      const result = Store.resetAll();
+      if (result === 'saved') { UI.toast('数据已清空', '🗑'); render(root); }
+      else if (result === 'unsaved') UI.toast('本页改动未保存，请先下载草稿', '⚠️');
+      else UI.toast('无法清空，本机记录未改动', '⚠️');
     });
   }
 
+  function confirmRestore(title, text, label, focusOptions) {
+    return UI.confirmDialog(title, text, label, options => UI.keyboardModal(options, {
+      ...focusOptions, cancelIndex: 0, startOnCancel: true,
+    }));
+  }
+
   /* ---------- 康复周报 ---------- */
+  const REPORT_PRIVACY_NOTE = '不含档案姓名、观察日记或沟通原句';
   const AAC_READOUT_SCOPE = '不含安静点卡或大字展示';
   function buildWeeklyReport() {
     const d = Store.data;
@@ -788,6 +851,7 @@ Views.health = (() => {
 
     const L = [];
     L.push('【星语乐园 · 康复周报】' + days[0].k + ' ~ ' + days[6].k);
+    L.push('分享摘要 · ' + REPORT_PRIVACY_NOTE);
     L.push('');
     // 训练量环比（与前 7 天比）
     const weekMin = MODULE_META.reduce((s, m) => s + modMin(m.id), 0);
@@ -886,37 +950,21 @@ Views.health = (() => {
     L.push('■ 词语认知：已学 ' + d.module.words.learned.length + ' 词；句子工厂累计 ' + (d.module.words.sentences || 0) + ' 句；故事剧场 ' + (d.module.words.storyCount || 0) + ' 个');
     const dlgTotal = Object.values(d.module.words.dialogues || {}).reduce((s, x) => s + x, 0);
     L.push('■ 生活对话：情景演练累计完成 ' + dlgTotal + ' 次');
-    /* 手语/沟通训练板块（第一百零五轮）：手语学习、剧场演出、你比我猜战绩、AAC 高频表达，与嗓音/保养板块并列 */
+    /* 手语与沟通：周报只显示 AAC 次数，不读取词句。 */
     {
       const sg = d.module.sign || {};
       const aac = d.module.aac || {};
       const signTotal = window.SIGN_TOTAL || 106;
       const learnedN = (sg.learned || []).length;
-      const freqTop = Object.entries(aac.freq || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
       L.push('■ 手语与沟通：手语已学 ' + learnedN + '/' + signTotal + ' 个（' + Math.round(learnedN / signTotal * 100) + '%）'
         + '；剧场演出 ' + (sg.dramas || 0) + ' 场；你比我猜猜对 ' + (sg.guess || 0) + ' 次');
-      L.push('■ AAC 辅助沟通：点卡朗读记录累计 ' + (aac.used || 0) + ' 次（本档案；' + AAC_READOUT_SCOPE + '）'
-        + (freqTop.length ? '；高频朗读词句 Top5：' + freqTop.map(([w, n]) => w + '×' + n).join('、') : '；暂无高频朗读记录'));
+      L.push('■ AAC 辅助沟通：点卡朗读记录累计 ' + (aac.used || 0) + ' 次（本档案；' + AAC_READOUT_SCOPE + '）');
       if (!learnedN) advice.push('手语还没有学习记录：从「问候」分类开始，每天学 2~3 个，先会打招呼再见');
       else if (learnedN < 20) advice.push('手语已学 ' + learnedN + ' 个：保持每天 2~3 个新词，配合「你比我猜」亲子巩固');
       else if (!(sg.dramas || 0)) advice.push('手语词汇量不错：试试「情景剧场」把词串成完整对话演出');
       else if (!(sg.guess || 0)) advice.push('剧场演起来了：再玩「你比我猜」，让家人猜你比的手语');
       if (!(aac.used || 0)) advice.push('需要表达时，可以在「我想说」的「吃饭」「睡觉」情景页点卡。');
     }
-    const moodLine = days.map(x => {
-      const mo = (d.daily[x.k] || {}).mood;
-      return mo ? ({ 1: '😢', 2: '😣', 3: '😐', 4: '🙂', 5: '😀' })[mo] : '·';
-    }).join(' ');
-    L.push('■ 心情记录（近7天）：' + moodLine);
-    const lastNote = (() => {
-      for (let i = 0; i < days.length; i++) {
-        const k = days[days.length - 1 - i].k;
-        const n = (d.daily[k] || {}).note;
-        if (n) return k + '：' + n;
-      }
-      return '';
-    })();
-    if (lastNote) L.push('■ 家长最近记录：' + lastNote);
     const capLog = d.module.speak.capLog || [];
     if (capLog.length) {
       const trend = capLog.slice(-4).map(x => x.score).join('→');
@@ -936,16 +984,20 @@ Views.health = (() => {
     return Promise.resolve(fallbackCopy(text));
   }
   function fallbackCopy(text) {
+    const previous = document.activeElement;
+    const ta = document.createElement('textarea');
     try {
-      const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      const ok = document.execCommand('copy');
+      return document.execCommand('copy');
+    } catch (e) {
+      return false;
+    } finally {
       ta.remove();
-      return ok;
-    } catch (e) { return false; }
+      if (previous && previous.isConnected) previous.focus({ preventScroll: true });
+    }
   }
   function downloadText(name, text) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -989,7 +1041,7 @@ Views.health = (() => {
     ctx.font = '16px "Microsoft YaHei", sans-serif';
     const now = new Date();
     const range = Store.dateKey(new Date(now.getTime() - 6 * 86400000)) + ' ~ ' + Store.todayKey();
-    ctx.fillText(`${Store.profileName()} · ${range} · 自动生成`, 26, 76);
+    ctx.fillText(`${range} · 分享摘要 · ${REPORT_PRIVACY_NOTE}`, 26, 76);
     let y = 130;
     const secTitle = t => {
       ctx.fillStyle = '#2E5A8A';
@@ -1199,7 +1251,7 @@ Views.health = (() => {
       line('🔋', '电池更换', cd.battery);
       y += 4;
     }
-    /* 手语/沟通训练板块（第一百零五轮）：手语学习/剧场/你比我猜 + AAC 高频表达 */
+    /* 手语与沟通：与文字周报一样，只显示 AAC 次数。 */
     secTitle('🤟 手语与沟通');
     {
       const sg = d.module.sign || {};
@@ -1209,21 +1261,8 @@ Views.health = (() => {
       ctx.fillStyle = '#4A4034'; ctx.font = '15px "Microsoft YaHei", sans-serif';
       ctx.fillText(`手语已学 ${learnedN}/${signTotal} 个 · 剧场演出 ${sg.dramas || 0} 场 · 你比我猜猜对 ${sg.guess || 0} 次`, 26, y + 16);
       y += 28;
-      const freqTop = Object.entries(aac.freq || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
       ctx.fillText(`AAC 点卡朗读记录累计 ${aac.used || 0} 次（本档案；${AAC_READOUT_SCOPE}）`, 26, y + 16);
-      y += 24;
-      ctx.fillStyle = freqTop.length ? '#4A4034' : '#7A6A55';
-      const freqText = freqTop.length ? '高频朗读词句：' + freqTop.map(([w, n]) => `${w}×${n}`).join('、') : '暂无高频朗读记录';
-      let line = '';
-      for (const ch of freqText) {
-        if (ctx.measureText(line + ch).width > W - 54) {
-          ctx.fillText(line, 26, y + 16);
-          y += 22;
-          line = ch;
-        } else line += ch;
-      }
-      ctx.fillText(line, 26, y + 16);
-      y += 44;
+      y += 32;
     }
     /* 徽章墙：已解锁徽章图标阵列 */
     const won = Store.achievements.filter(a => d.achievements[a.id]);
@@ -1296,24 +1335,39 @@ Views.health = (() => {
     ctx.fillText('由星语乐园自动生成 · 供家长与康复老师参考，不作为诊断依据', 26, H - 24);
     return c;
   }
-  async function exportReportImage() {
+  async function createReportImageFile() {
+    const canvas = drawReportImage();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('no-blob');
+    return new File([blob], '星语乐园-康复周报-' + Store.todayKey() + '.png', { type: 'image/png' });
+  }
+  async function saveReportImage() {
     try {
-      const c = drawReportImage();
-      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
-      if (!blob) throw new Error('no-blob');
-      const fname = '星语乐园-康复周报-' + Store.todayKey() + '.png';
-      const file = new File([blob], fname, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: '星语乐园 · 康复周报' }); return; } catch (e) { /* 用户取消则走保存 */ }
-      }
+      const file = await createReportImageFile();
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = fname;
+      a.href = URL.createObjectURL(file);
+      a.download = file.name;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      UI.toast('周报图片已保存，可发给康复老师', '🖼️');
+      UI.toast('周报摘要图片已保存', '🖼️');
     } catch (e) {
       UI.toast('生成图片失败，请改用复制文字', '⚠️');
+    }
+  }
+  async function shareReportImage() {
+    const unavailable = '此浏览器不能直接分享图片，请选择「保存 PNG」';
+    if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+      UI.toast(unavailable, 'ℹ️');
+      return;
+    }
+    try {
+      const file = await createReportImageFile();
+      const payload = { files: [file], title: '星语乐园 · 康复周报' };
+      if (!navigator.canShare(payload)) { UI.toast(unavailable, 'ℹ️'); return; }
+      await navigator.share(payload);
+    } catch (e) {
+      if (e && e.name === 'AbortError') UI.toast('图片未分享', 'ℹ️');
+      else UI.toast('分享未完成，请重试或选择「保存 PNG」', '⚠️');
     }
   }
 

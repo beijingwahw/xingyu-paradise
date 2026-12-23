@@ -58,7 +58,6 @@ body {
   box-shadow: inset 0 0 0 2px #FFDCA5;
 }
 .icon-btn:active { transform: scale(0.92); }
-
 /* ============ 主区域与底部导航 ============ */
 /* 底栏预留实际高度；缩放或安全区变化时不遮挡最后一项内容。 */
 :root { --tabbar-height: calc(64px + env(safe-area-inset-bottom)); }
@@ -126,6 +125,9 @@ html { scroll-padding-bottom: calc(var(--tabbar-height) + 10px); }
   background: #FFF6DA; border: 2px dashed #F2CE7B; border-radius: 16px;
   padding: 10px 14px; font-size: 0.88rem; margin-bottom: 14px; line-height: 1.7;
 }
+.profile-save-notice { width: calc(100% - 32px); max-width: 828px; margin: 10px auto 0; padding: 6px 10px; line-height: 1.4; }
+.profile-save-notice p { margin: 0 0 4px; }
+.profile-save-notice button { min-height: 44px; }
 
 .btn {
   border: none; cursor: pointer; font-family: inherit; font-weight: 800;

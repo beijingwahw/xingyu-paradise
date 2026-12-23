@@ -73,6 +73,40 @@ const App = (() => {
       </div>`;
     document.getElementById('btn-settings').addEventListener('click', openSettings);
   }
+  function initProfileSaveNotice() {
+    document.getElementById('topbar').insertAdjacentHTML('afterend', `
+      <section class="hint-bar profile-save-notice" id="profile-save-notice" aria-label="本页未保存的记录" hidden>
+        <p id="profile-save-status" role="alert" tabindex="-1"></p>
+        <button type="button" class="btn btn-sm" id="download-profile-draft" aria-describedby="profile-save-status">下载本页草稿 JSON</button>
+      </section>`);
+    document.getElementById('download-profile-draft').addEventListener('click', downloadProfileDraft);
+    updateProfileSaveNotice(Store.saveIssue);
+  }
+  function updateProfileSaveNotice(issue) {
+    const notice = document.getElementById('profile-save-notice');
+    if (!notice) return;
+    const returnFocus = !issue && notice.contains(document.activeElement);
+    notice.hidden = !issue;
+    if (returnFocus) (document.getElementById('note-save') || document.getElementById('btn-settings'))?.focus({ preventScroll: true });
+    if (issue) {
+      const reason = issue === 'stale' ? '此档案已在别页更新。' : '浏览器未能写入记录。';
+      notice.querySelector('#profile-save-status').textContent = reason + '本页改动未保存。草稿含姓名、日记等私密记录，下载后可导入为新档案。';
+    }
+  }
+  function downloadProfileDraft() {
+    const draft = Store.exportUnsavedDraft();
+    if (!draft) return;
+    const blob = new Blob([JSON.stringify(draft)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '星语乐园-本页草稿-' + Store.todayKey() + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+  function showDraftBlocked() {
+    if (Store.hasUnsavedEdits()) UI.toast('本页改动未保存，请先关闭弹窗并下载草稿', '⚠️');
+  }
   function updateStarChip() {
     const el = document.getElementById('starnum');
     if (!el) return;
@@ -116,13 +150,14 @@ const App = (() => {
   }
 
   function openSettings() {
+    const settingsButton = document.getElementById('btn-settings');
     const s = Store.data.settings;
-    const m = UI.modal({
+    const m = UI.keyboardModal({
       title: '⚙️ 设置',
       body: `
         <div class="set-row">
           <label>儿童档案（当前：${escapeHtml(Store.profileName())}）</label>
-          <button class="btn btn-sm btn-ghost" id="open-profiles">👥 管理</button>
+          <button class="btn btn-sm btn-ghost" id="open-profiles" aria-label="管理儿童档案">👥 管理</button>
         </div>
         <div class="set-row">
           <label>我的头像</label>
@@ -182,12 +217,13 @@ const App = (() => {
       actions: [
         { label: '恢复默认', onClick: close => {
           Store.data.settings = { name: '小朋友', avatar: '🐻', fontLarge: false, contrast: false, volume: 0.9, rate: 0.8, vibrate: true, visualFlash: true, noise: 0, restRemind: true, introShown: true };
-          Store.save(); applySettings(); close();
-          UI.toast('已恢复默认设置', '⚙️');
+          const result = Store.save(); applySettings(); close();
+          if (result === 'saved') UI.toast('已恢复默认设置', '⚙️');
+          else showDraftBlocked();
         } },
         { label: '保存', primary: true, onClick: close => { close(); } },
       ],
-    });
+    }, { titleId: 'settings-dialog-title', opener: settingsButton });
     const root = m.root;
     root.querySelectorAll('.avatar-opt').forEach(b =>
       b.addEventListener('click', () => {
@@ -239,7 +275,7 @@ const App = (() => {
     });
     root.querySelector('#open-dress').addEventListener('click', () => { m.close(); openDressShop(); });
     root.querySelector('#open-diag').addEventListener('click', () => { m.close(); navigate('diag'); });
-    root.querySelector('#open-profiles').addEventListener('click', () => { m.close(); openProfiles(); });
+    root.querySelector('#open-profiles').addEventListener('click', () => { m.close(); openProfiles(settingsButton); });
     root.querySelector('#set-vol').addEventListener('input', e => {
       Store.data.settings.volume = +e.target.value;
       Store.save(); applySettings();
@@ -257,11 +293,11 @@ const App = (() => {
   }
 
   /* ---------- 儿童档案（多孩子 / 特教老师共用一台设备） ---------- */
-  function openProfiles() {
+  function openProfiles(opener) {
     const draw = () => {
       const list = Store.profileList();
       const cur = Store.profileId();
-      const md = UI.modal({
+      const md = UI.keyboardModal({
         title: '👥 儿童档案',
         body: `
           <div class="profile-list">
@@ -270,8 +306,8 @@ const App = (() => {
                 <span class="pr-name">${p.id === cur ? '▶ ' : ''}👤 ${escapeHtml(p.name)}</span>
                 ${p.id === cur
                   ? '<span class="pr-tag">当前使用</span>'
-                  : `<button class="btn btn-sm btn-primary" data-sw="${p.id}">切换</button>`}
-                ${list.length > 1 ? `<button class="btn btn-sm btn-ghost pr-del" data-rm="${p.id}" title="删除该档案">🗑</button>` : ''}
+                  : `<button class="btn btn-sm btn-primary" data-sw="${p.id}" aria-label="切换到：${escapeHtml(p.name)}">切换</button>`}
+                ${list.length > 1 ? `<button class="btn btn-sm btn-ghost pr-del" data-rm="${p.id}" title="删除该档案" aria-label="删除档案：${escapeHtml(p.name)}">🗑</button>` : ''}
               </div>`).join('')}
           </div>
           <div class="profile-add">
@@ -280,19 +316,24 @@ const App = (() => {
           </div>
           <p class="muted small">每个档案的星星、训练记录完全独立（适合家里有两个孩子、或老师用一台设备给多个孩子训练）。切换后页面会自动刷新。</p>`,
         actions: [{ label: '关闭', primary: true }],
-      });
+      }, { titleId: 'profiles-dialog-title', opener, firstForward: '[data-sw]' });
       const box = md.root;
       box.querySelectorAll('[data-sw]').forEach(b =>
-        b.addEventListener('click', () => { Store.switchProfile(b.dataset.sw); }));
+        b.addEventListener('click', () => { if (!Store.switchProfile(b.dataset.sw)) showDraftBlocked(); }));
       box.querySelectorAll('[data-rm]').forEach(b =>
         b.addEventListener('click', async () => {
           const target = list.find(p => p.id === b.dataset.rm);
-          const gateOk = await UI.parentGate();
+          const gateOk = await UI.parentGate(options => UI.keyboardModal(options, {
+            titleId: 'profile-delete-gate-title', opener: b, cancelIndex: 0,
+          }));
           if (!gateOk) return;
-          const ok = await UI.confirmDialog('删除档案', `将删除「${target.name}」的全部训练数据，且无法恢复。确定删除吗？`, '删除');
+          const ok = await UI.confirmDialog('删除档案', `将删除「${escapeHtml(target.name)}」的全部训练数据，且无法恢复。确定删除吗？`, '删除',
+            options => UI.keyboardModal(options, {
+              titleId: 'profile-delete-confirm-title', opener: b, cancelIndex: 0, startOnCancel: true,
+            }));
           if (!ok) return;
+          if (!Store.removeProfile(b.dataset.rm)) { showDraftBlocked(); return; }
           md.close();
-          Store.removeProfile(b.dataset.rm);
           if (b.dataset.rm !== Store.profileId()) setTimeout(draw, 200); // 删除的不是当前档案时重开列表
         }));
       box.querySelector('#add-profile').addEventListener('click', () => {
@@ -300,7 +341,8 @@ const App = (() => {
         const name = input.value.trim();
         if (!name) { UI.toast('先给新档案起个名字', '👥'); return; }
         const id = Store.createProfile(name);
-        Store.switchProfile(id);   // 新建后立即切换（页面刷新）
+        if (id) Store.switchProfile(id);   // 新建后立即切换（页面刷新）
+        else showDraftBlocked();
       });
       box.querySelector('#new-profile-name').addEventListener('keydown', e => {
         if (e.key === 'Enter') box.querySelector('#add-profile').click();
@@ -382,7 +424,7 @@ const App = (() => {
   function maybeWelcome() {
     if (Store.data.settings.introShown) return;
     Store.data.settings.introShown = true;
-    Store.save();
+    Store.save(false);
     const app = document.getElementById('app');
     const wasInert = app.hasAttribute('inert');
     const previous = document.activeElement;
@@ -481,6 +523,8 @@ const App = (() => {
   }
 
   function init() {
+    initProfileSaveNotice();
+    Store.onSaveIssue(updateProfileSaveNotice);
     applySettings();
     bindAchievements();
     show(parseHash());
